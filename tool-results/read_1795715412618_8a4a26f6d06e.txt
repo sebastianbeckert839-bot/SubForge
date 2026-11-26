@@ -1,0 +1,668 @@
+   680→      );
+   681→    } finally {
+   682→      setExportState({ running: false, progress: 0 });
+   683→    }
+   684→  }, [channels, fs, duration, exportState.running, pause, baseName]);
+   685→
+   686→  /* --------------------------- render ------------------------------ */
+   687→
+   688→  const barLike = ["bars", "mirror", "radial"].includes(settings.preset);
+   689→  const ringStyle =
+   690→    settings.preset === "halo" ||
+   691→    settings.preset === "vinyl" ||
+   692→    settings.preset === "ripple";
+   693→  const hasCenterArt = ringStyle || settings.preset === "radial";
+   694→
+   695→  return (
+   696→    <ToolPage toolId="visualizer" wide>
+   697→      <ToolGrid>
+   698→        <div className="flex flex-col gap-6">
+   699→          {/* ---------------- styles ---------------- */}
+   700→          <ControlsCard
+   701→            title="Style presets"
+   702→            description="Thirteen full looks, one click each — then tweak literally everything below."
+   703→          >
+   704→            <PresetChips
+   705→              presets={STYLE_PRESETS.map((p) => ({
+   706→                label: p.label,
+   707→                apply: () => applyStylePreset(p.id),
+   708→              }))}
+   709→              active={STYLE_PRESETS.find((p) => p.id === activeStyle)?.label}
+   710→            />
+   711→            <SelectRow<VizPreset>
+   712→              label="Visualizer type"
+   713→              value={settings.preset}
+   714→              onChange={(v) => set("preset", v)}
+   715→              options={[
+   716→                { value: "bars", label: "Frequency bars" },
+   717→                { value: "mirror", label: "Mirror bars" },
+   718→                { value: "radial", label: "Radial ring — your photo in the middle" },
+   719→                { value: "freq-wave", label: "Frequency wave (spectrum curve)" },
+   720→                { value: "wave", label: "Waveform (oscilloscope)" },
+   721→                { value: "halo", label: "Halo ring — smooth circle around your photo" },
+   722→                { value: "vinyl", label: "Spinning vinyl — your art on a record" },
+   723→                { value: "ripple", label: "Bass ripples — rings pulse out on the bass" },
+   724→              ]}
+   725→            />
+   726→            <SelectRow<ColorMode>
+   727→              label="Color mode"
+   728→              value={settings.colorMode}
+   729→              onChange={(v) => set("colorMode", v)}
+   730→              options={[
+   731→                { value: "solid", label: "Solid" },
+   732→                { value: "gradient", label: "Gradient (two colors)" },
+   733→                { value: "rainbow", label: "Rainbow (animated)" },
+   734→              ]}
+   735→            />
+   736→            <ColorRow
+   737→              label={settings.colorMode === "solid" ? "Bar / line color" : "Color 1"}
+   738→              value={settings.color1}
+   739→              onChange={(v) => set("color1", v)}
+   740→              disabled={settings.colorMode === "rainbow"}
+   741→            />
+   742→            <ColorRow
+   743→              label="Color 2"
+   744→              value={settings.color2}
+   745→              onChange={(v) => set("color2", v)}
+   746→              disabled={settings.colorMode === "solid" || settings.colorMode === "rainbow"}
+   747→            />
+   748→            <SliderRow
+   749→              label="Glow"
+   750→              value={settings.glow}
+   751→              min={0}
+   752→              max={100}
+   753→              step={1}
+   754→              onChange={(v) => set("glow", Math.round(v))}
+   755→              format={(v) => `${Math.round(v)}%`}
+   756→            />
+   757→          </ControlsCard>
+   758→
+   759→          {/* ---------------- background & atmosphere ---------------- */}
+   760→          <ControlsCard
+   761→            title="Background & atmosphere"
+   762→            description="Any photo behind the visuals — blurred, darkened, and pumping with the bass."
+   763→          >
+   764→            <ColorRow label="Fallback color" value={settings.bg} onChange={(v) => set("bg", v)} />
+   765→            <div className="flex flex-col gap-2">
+   766→              <label className="text-sm font-medium">Background image</label>
+   767→              <PresetChips
+   768→                presets={BG_CHIPS.map((c) => ({
+   769→                  label: c.label,
+   770→                  apply: () => {
+   771→                    setActiveBgChip(c.label);
+   772→                    set("bgImage", c.url);
+   773→                  },
+   774→                }))}
+   775→                active={activeBgChip}
+   776→              />
+   777→            </div>
+   778→            <ImageUploadRow
+   779→              label="Your own image"
+   780→              hasImage={
+   781→                !!settings.bgImage &&
+   782→                settings.bgImage !== "use-center" &&
+   783→                !settings.bgImage.startsWith("/viz/")
+   784→              }
+   785→              onPick={(url) => {
+   786→                setActiveBgChip(undefined);
+   787→                set("bgImage", url);
+   788→              }}
+   789→              onClear={() => {
+   790→                setActiveBgChip("None");
+   791→                set("bgImage", null);
+   792→              }}
+   793→              hint="JPG / PNG / WebP — stays on your device"
+   794→            />
+   795→            <SliderRow
+   796→              label="Blur"
+   797→              value={settings.bgBlur}
+   798→              min={0}
+   799→              max={60}
+   800→              step={1}
+   801→              onChange={(v) => set("bgBlur", Math.round(v))}
+   802→              format={(v) => `${Math.round(v)} px`}
+   803→            />
+   804→            <SliderRow
+   805→              label="Darken"
+   806→              value={settings.bgDark}
+   807→              min={0}
+   808→              max={0.9}
+   809→              step={0.02}
+   810→              onChange={(v) => set("bgDark", v)}
+   811→              format={(v) => `${Math.round(v * 100)}%`}
+   812→            />
+   813→            <SliderRow
+   814→              label="Bass pulse"
+   815→              value={settings.bgBass}
+   816→              min={0}
+   817→              max={1}
+   818→              step={0.05}
+   819→              onChange={(v) => set("bgBass", v)}
+   820→              format={(v) => `${Math.round(v * 100)}%`}
+   821→              hint="On heavy bass the background gets darker and blurrier for a beat"
+   822→            />
+   823→            <SliderRow
+   824→              label="Vignette"
+   825→              value={settings.vignette}
+   826→              min={0}
+   827→              max={1}
+   828→              step={0.05}
+   829→              onChange={(v) => set("vignette", v)}
+   830→              format={(v) => `${Math.round(v * 100)}%`}
+   831→              hint="Cinematic dark edges"
+   832→            />
+   833→            <SliderRow
+   834→              label="Floating particles"
+   835→              value={settings.particles}
+   836→              min={0}
+   837→              max={140}
+   838→              step={5}
+   839→              onChange={(v) => set("particles", Math.round(v))}
+   840→              format={(v) => `${Math.round(v)}`}
+   841→            />
+   842→            <SliderRow
+   843→              label="Particle speed"
+   844→              value={settings.particleSpeed}
+   845→              min={0.2}
+   846→              max={3}
+   847→              step={0.1}
+   848→              onChange={(v) => set("particleSpeed", v)}
+   849→              format={(v) => `${v.toFixed(1)}×`}
+   850→              disabled={settings.particles === 0}
+   851→            />
+   852→          </ControlsCard>
+   853→
+   854→          {/* ---------------- text & layout ---------------- */}
+   855→          <ControlsCard
+   856→            title="Text & layout"
+   857→            description="Artist and title, any font, anywhere on the frame — drag it or use the layout chips."
+   858→          >
+   859→            <ToggleRow
+   860→              label="Show title"
+   861→              checked={settings.showTitle}
+   862→              onChange={(v) => set("showTitle", v)}
+   863→            />
+   864→            <div className="flex flex-col gap-2">
+   865→              <label className="text-sm font-medium">Title text</label>
+   866→              <Input
+   867→                value={settings.titleText}
+   868→                onChange={(e) => set("titleText", e.target.value)}
+   869→                placeholder={baseName || "Track title"}
+   870→                maxLength={80}
+   871→                aria-label="Title text"
+   872→                disabled={!settings.showTitle}
+   873→              />
+   874→            </div>
+   875→            <ToggleRow
+   876→              label="Show artist"
+   877→              description="Turn off for just one big song-name box"
+   878→              checked={settings.showArtist}
+   879→              onChange={(v) => set("showArtist", v)}
+   880→            />
+   881→            <div className="flex flex-col gap-2">
+   882→              <label className="text-sm font-medium">Artist text</label>
+   883→              <Input
+   884→                value={settings.artistText}
+   885→                onChange={(e) => set("artistText", e.target.value)}
+   886→                placeholder="Artist name"
+   887→                maxLength={80}
+   888→                aria-label="Artist text"
+   889→                disabled={!settings.showArtist}
+   890→              />
+   891→            </div>
+   892→            <SelectRow<TextFont>
+   893→              label="Font"
+   894→              value={settings.font}
+   895→              onChange={(v) => set("font", v)}
+   896→              options={FONT_OPTIONS.map((f) => ({ value: f.value, label: f.label }))}
+   897→            />
+   898→            <SliderRow
+   899→              label="Title size"
+   900→              value={settings.titleScale}
+   901→              min={0.4}
+   902→              max={3}
+   903→              step={0.05}
+   904→              onChange={(v) => set("titleScale", v)}
+   905→              format={(v) => `${v.toFixed(2)}×`}
+   906→            />
+   907→            <SliderRow
+   908→              label="Artist size"
+   909→              value={settings.artistScale}
+   910→              min={0.4}
+   911→              max={3}
+   912→              step={0.05}
+   913→              onChange={(v) => set("artistScale", v)}
+   914→              format={(v) => `${v.toFixed(2)}×`}
+   915→              disabled={!settings.showArtist}
+   916→            />
+   917→            <ToggleRow
+   918→              label="ALL CAPS"
+   919→              checked={settings.textUppercase}
+   920→              onChange={(v) => set("textUppercase", v)}
+   921→            />
+   922→            <ColorRow label="Text color" value={settings.textColor} onChange={(v) => set("textColor", v)} />
+   923→            <SelectRow<TextAlign>
+   924→              label="Text alignment"
+   925→              value={settings.align}
+   926→              onChange={(v) => set("align", v)}
+   927→              options={[
+   928→                { value: "center", label: "Center" },
+   929→                { value: "left", label: "Left" },
+   930→                { value: "right", label: "Right" },
+   931→              ]}
+   932→            />
+   933→            <div className="flex flex-col gap-2">
+   934→              <label className="text-sm font-medium">Text position</label>
+   935→              <PresetChips
+   936→                presets={TEXT_LAYOUTS.map((l) => ({
+   937→                  label: l.label,
+   938→                  apply: () => {
+   939→                    setActiveLayout(l.label);
+   940→                    setSettings((s) => l.apply(s));
+   941→                  },
+   942→                }))}
+   943→                active={activeLayout}
+   944→              />
+   945→            </div>
+   946→            <div className="flex flex-col gap-2">
+   947→              <label className="text-sm font-medium">Drag on the preview</label>
+   948→              <div className="flex gap-2">
+   949→                {(
+   950→                  [
+   951→                    { v: "off", label: "Off" },
+   952→                    { v: "text", label: "Move text" },
+   953→                    { v: "viz", label: "Move visualizer" },
+   954→                  ] as { v: DragMode; label: string }[]
+   955→                ).map((o) => (
+   956→                  <Button
+   957→                    key={o.v}
+   958→                    size="sm"
+   959→                    variant={dragMode === o.v ? "default" : "outline"}
+   960→                    onClick={() => enableDrag(o.v)}
+   961→                    aria-pressed={dragMode === o.v}
+   962→                  >
+   963→                    {o.v !== "off" ? <Move className="size-3.5" /> : null}
+   964→                    {o.label}
+   965→                  </Button>
+   966→                ))}
+   967→              </div>
+   968→              <p className="text-xs text-muted-foreground">
+   969→                While a move mode is on, drag anywhere on the canvas — click-to-seek
+   970→                comes back when you switch it off.
+   971→              </p>
+   972→            </div>
+   973→            <ToggleRow
+   974→              label="Show progress bar"
+   975→              description="Thin bar at the bottom that fills with the track"
+   976→              checked={settings.showProgress}
+   977→              onChange={(v) => set("showProgress", v)}
+   978→            />
+   979→          </ControlsCard>
+   980→
+   981→          {/* ---------------- shape & motion ---------------- */}
+   982→          <ControlsCard title="Shape & motion" description="Everything updates live in the preview.">
+   983→            {barLike ? (
+   984→              <>
+   985→                <SliderRow
+   986→                  label={
+   987→                    settings.preset === "radial" ? "Bars in the ring" : "Number of bars"
+   988→                  }
+   989→                  value={settings.barCount}
+   990→                  min={8}
+   991→                  max={settings.preset === "radial" ? 240 : 200}
+   992→                  step={1}
+   993→                  onChange={(v) => set("barCount", Math.round(v))}
+   994→                  format={(v) => `${Math.round(v)}`}
+   995→                />
+   996→                <SliderRow
+   997→                  label="Bar gap"
+   998→                  value={settings.barGap}
+   999→                  min={0}
+  1000→                  max={0.8}
+  1001→                  step={0.01}
+  1002→                  onChange={(v) => set("barGap", v)}
+  1003→                  format={(v) => `${Math.round(v * 100)}%`}
+  1004→                />
+  1005→                <ToggleRow
+  1006→                  label="Rounded bars"
+  1007→                  checked={settings.roundedBars}
+  1008→                  onChange={(v) => set("roundedBars", v)}
+  1009→                />
+  1010→              </>
+  1011→            ) : ringStyle ? (
+  1012→              <>
+  1013→                {settings.preset === "halo" ? (
+  1014→                  <SliderRow
+  1015→                    label="Ring detail"
+  1016→                    value={settings.barCount}
+  1017→                    min={24}
+  1018→                    max={160}
+  1019→                    step={4}
+  1020→                    onChange={(v) => set("barCount", Math.round(v))}
+  1021→                    format={(v) => `${Math.round(v)} points`}
+  1022→                    hint="More points = smoother ring"
+  1023→                  />
+  1024→                ) : null}
+  1025→                <SliderRow
+  1026→                  label={settings.preset === "ripple" ? "Halo spread" : "Ring spread"}
+  1027→                  value={settings.haloSpread}
+  1028→                  min={0.04}
+  1029→                  max={0.3}
+  1030→                  step={0.01}
+  1031→                  onChange={(v) => set("haloSpread", v)}
+  1032→                  format={(v) => `${Math.round(v * 100)}%`}
+  1033→                  hint="How thick the reacting ring can get"
+  1034→                />
+  1035→                {settings.preset === "halo" || settings.preset === "vinyl" ? (
+  1036→                  <SliderRow
+  1037→                    label="Edge line"
+  1038→                    value={settings.lineWidth}
+  1039→                    min={0}
+  1040→                    max={8}
+  1041→                    step={0.5}
+  1042→                    onChange={(v) => set("lineWidth", v)}
+  1043→                    format={(v) => (v < 0.05 ? "Off" : `${v.toFixed(1)} px`)}
+  1044→                    hint="Stroke along the outer edge of the ring"
+  1045→                  />
+  1046→                ) : null}
+  1047→              </>
+  1048→            ) : settings.preset === "freq-wave" || settings.preset === "wave" ? (
+  1049→              <SliderRow
+  1050→                label="Line width"
+  1051→                value={settings.lineWidth}
+  1052→                min={1}
+  1053→                max={14}
+  1054→                step={0.5}
+  1055→                onChange={(v) => set("lineWidth", v)}
+  1056→                format={(v) => `${v.toFixed(1)} px`}
+  1057→              />
+  1058→            ) : null}
+  1059→            {settings.preset === "freq-wave" ? (
+  1060→              <ToggleRow
+  1061→                label="Fill the wave"
+  1062→                description="Semi-transparent fill under both curves"
+  1063→                checked={settings.fillWave}
+  1064→                onChange={(v) => set("fillWave", v)}
+  1065→              />
+  1066→            ) : null}
+  1067→            {settings.preset === "radial" ? (
+  1068→              <SliderRow
+  1069→                label="Rotation speed"
+  1070→                value={settings.rotateSpeed}
+  1071→                min={0}
+  1072→                max={2}
+  1073→                step={0.05}
+  1074→                onChange={(v) => set("rotateSpeed", v)}
+  1075→                format={(v) => `${v.toFixed(2)}×`}
+  1076→              />
+  1077→            ) : null}
+  1078→            {ringStyle ? (
+  1079→              <SliderRow
+  1080→                label={
+  1081→                  settings.preset === "vinyl"
+  1082→                    ? "Spin speed"
+  1083→                    : settings.preset === "ripple"
+  1084→                      ? "Ripple speed"
+  1085→                      : "Spin"
+  1086→                }
+  1087→                value={settings.rotateSpeed}
+  1088→                min={settings.preset === "ripple" ? 0.2 : 0}
+  1089→                max={settings.preset === "ripple" ? 3 : 2}
+  1090→                step={0.05}
+  1091→                onChange={(v) => set("rotateSpeed", v)}
+  1092→                format={(v) => `${v.toFixed(2)}×`}
+  1093→                hint={
+  1094→                  settings.preset === "ripple"
+  1095→                    ? "How fast the rings expand outward"
+  1096→                    : undefined
+  1097→                }
+  1098→              />
+  1099→            ) : null}
+  1100→            <SliderRow
+  1101→              label="Sensitivity"
+  1102→              value={settings.sensitivity}
+  1103→              min={0.4}
+  1104→              max={3}
+  1105→              step={0.05}
+  1106→              onChange={(v) => set("sensitivity", v)}
+  1107→              format={(v) => `${v.toFixed(2)}×`}
+  1108→              hint="How hard the music drives the visuals"
+  1109→            />
+  1110→            <SliderRow
+  1111→              label="Smoothing"
+  1112→              value={settings.smoothing}
+  1113→              min={0}
+  1114→              max={0.95}
+  1115→              step={0.05}
+  1116→              onChange={(v) => set("smoothing", v)}
+  1117→              format={(v) => `${Math.round(v * 100)}%`}
+  1118→              hint="Higher = calmer, more fluid motion"
+  1119→            />
+  1120→          </ControlsCard>
+  1121→
+  1122→          {/* ---------------- center art ---------------- */}
+  1123→          <ControlsCard
+  1124→            title="Center art"
+  1125→            description={
+  1126→              hasCenterArt
+  1127→                ? "Your photo right in the middle — inside the ring, the halo or on the record."
+  1128→                : "Used by the circular styles (Ring, Halo, Vinyl, Ripples) and the “Album art (blurred)” background."
+  1129→            }
+  1130→          >
+  1131→            <ImageUploadRow
+  1132→              label="Artwork image"
+  1133→              hasImage={!!settings.centerImage}
+  1134→              onPick={(url) => set("centerImage", url)}
+  1135→              onClear={() => set("centerImage", null)}
+  1136→              hint="Album cover, logo, photo — anything"
+  1137→            />
+  1138→            <SliderRow
+  1139→              label="Art size"
+  1140→              value={settings.centerSize}
+  1141→              min={0.08}
+  1142→              max={0.45}
+  1143→              step={0.01}
+  1144→              onChange={(v) => set("centerSize", v)}
+  1145→              format={(v) => `${Math.round(v * 100)}%`}
+  1146→            />
+  1147→            <SliderRow
+  1148→              label="Corner roundness"
+  1149→              value={settings.centerRound}
+  1150→              min={0}
+  1151→              max={1}
+  1152→              step={0.05}
+  1153→              onChange={(v) => set("centerRound", v)}
+  1154→              format={(v) => (v < 0.05 ? "Square" : v > 0.95 ? "Circle" : `${Math.round(v * 100)}%`)}
+  1155→            />
+  1156→          </ControlsCard>
+  1157→        </div>
+  1158→
+  1159→        {/* ------------------ right column ------------------ */}
+  1160→        <div className="flex flex-col gap-6">
+  1161→          <ControlsCard
+  1162→            title="Live preview"
+  1163→            description={
+  1164→              dragMode === "off"
+  1165→                ? "Click the canvas to seek. Every setting applies instantly."
+  1166→                : `Drag mode: ${
+  1167→                    dragMode === "text" ? "text" : "visualizer"
+  1168→                  } — drag anywhere on the canvas to place it.`
+  1169→            }
+  1170→          >
+  1171→            <div className="overflow-hidden rounded-lg border bg-black">
+  1172→              <canvas
+  1173→                ref={canvasRef}
+  1174→                onClick={seek}
+  1175→                onPointerDown={(e) => {
+  1176→                  if (dragMode === "off") return;
+  1177→                  draggingRef.current = true;
+  1178→                  e.currentTarget.setPointerCapture(e.pointerId);
+  1179→                  dragTo(e);
+  1180→                }}
+  1181→                onPointerMove={(e) => {
+  1182→                  if (draggingRef.current) dragTo(e);
+  1183→                }}
+  1184→                onPointerUp={(e) => {
+  1185→                  draggingRef.current = false;
+  1186→                  try {
+  1187→                    e.currentTarget.releasePointerCapture(e.pointerId);
+  1188→                  } catch {
+  1189→                    /* pointer already released */
+  1190→                  }
+  1191→                }}
+  1192→                onPointerCancel={() => {
+  1193→                  draggingRef.current = false;
+  1194→                }}
+  1195→                className="block w-full"
+  1196→                style={{
+  1197→                  aspectRatio: `${dims.w} / ${dims.h}`,
+  1198→                  touchAction: dragMode === "off" ? "auto" : "none",
+  1199→                  cursor: dragMode === "off" ? "pointer" : "grab",
+  1200→                }}
+  1201→                aria-label="Visualizer live preview"
+  1202→              />
+  1203→            </div>
+  1204→            <div className="flex items-center gap-3">
+  1205→              <Button onClick={togglePlay} size="icon" aria-label={playing ? "Pause" : "Play"}>
+  1206→                {playing ? <Pause className="size-4" /> : <Play className="size-4" />}
+  1207→              </Button>
+  1208→              <Button
+  1209→                onClick={restart}
+  1210→                size="icon"
+  1211→                variant="outline"
+  1212→                aria-label="Restart from the beginning"
+  1213→              >
+  1214→                <RotateCcw className="size-4" />
+  1215→              </Button>
+  1216→              <span className="font-mono text-sm tabular-nums text-muted-foreground">
+  1217→                {formatTime(position)} / {formatTime(duration)}
+  1218→              </span>
+  1219→              <span className="ml-auto rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
+  1220→                {dims.w}×{dims.h}
+  1221→              </span>
+  1222→            </div>
+  1223→          </ControlsCard>
+  1224→
+  1225→          <ControlsCard
+  1226→            title="Video export"
+  1227→            description="Rendered in real time with the music — keep this tab visible while it records."
+  1228→          >
+  1229→            <SelectRow<VizFormat>
+  1230→              label="Format"
+  1231→              value={settings.format}
+  1232→              onChange={(v) => set("format", v)}
+  1233→              options={[
+  1234→                { value: "16:9", label: "16:9 — YouTube" },
+  1235→                { value: "9:16", label: "9:16 — TikTok / Shorts / Reels" },
+  1236→                { value: "1:1", label: "1:1 — Square post" },
+  1237→                { value: "4:5", label: "4:5 — Instagram feed" },
+  1238→              ]}
+  1239→            />
+  1240→            <SelectRow<string>
+  1241→              label="Resolution"
+  1242→              value={settings.res720 ? "720" : "1080"}
+  1243→              onChange={(v) => set("res720", v === "720")}
+  1244→              options={[
+  1245→                { value: "1080", label: "1080p (Full HD)" },
+  1246→                { value: "720", label: "720p (faster, smaller file)" },
+  1247→              ]}
+  1248→            />
+  1249→            <SelectRow<string>
+  1250→              label="Frame rate"
+  1251→              value={String(settings.fps)}
+  1252→              onChange={(v) => set("fps", v === "60" ? 60 : 30)}
+  1253→              options={[
+  1254→                { value: "60", label: "60 fps" },
+  1255→                { value: "30", label: "30 fps" },
+  1256→              ]}
+  1257→            />
+  1258→            <SelectRow<string>
+  1259→              label="Export length"
+  1260→              value={String(settings.exportLength)}
+  1261→              onChange={(v) =>
+  1262→                set(
+  1263→                  "exportLength",
+  1264→                  v === "full" ? "full" : (Number(v) as 15 | 30 | 60)
+  1265→                )
+  1266→              }
+  1267→              options={[
+  1268→                { value: "full", label: "Full track" },
+  1269→                { value: "15", label: "First 15 seconds" },
+  1270→                { value: "30", label: "First 30 seconds" },
+  1271→                { value: "60", label: "First 60 seconds" },
+  1272→              ]}
+  1273→            />
+  1274→            <SliderRow
+  1275→              label="Video quality"
+  1276→              value={settings.bitrateMbps}
+  1277→              min={4}
+  1278→              max={32}
+  1279→              step={2}
+  1280→              onChange={(v) => set("bitrateMbps", Math.round(v))}
+  1281→              format={(v) => `${Math.round(v)} Mbps`}
+  1282→              hint="Higher = better quality, bigger file"
+  1283→            />
+  1284→
+  1285→            {exportState.running ? (
+  1286→              <div className="flex flex-col gap-3">
+  1287→                <div className="flex items-center justify-between text-sm text-muted-foreground">
+  1288→                  <span className="flex items-center gap-2">
+  1289→                    <Film className="size-4 animate-pulse text-primary" />
+  1290→                    Rendering… {Math.round(exportState.progress * 100)}%
+  1291→                  </span>
+  1292→                  <Button
+  1293→                    variant="outline"
+  1294→                    size="sm"
+  1295→                    onClick={() => {
+  1296→                      cancelExportRef.current = true;
+  1297→                    }}
+  1298→                  >
+  1299→                    <Square className="size-3.5" />
+  1300→                    Cancel
+  1301→                  </Button>
+  1302→                </div>
+  1303→                <div className="h-2 overflow-hidden rounded-full bg-muted">
+  1304→                  <div
+  1305→                    className="h-full rounded-full bg-primary transition-[width]"
+  1306→                    style={{ width: `${exportState.progress * 100}%` }}
+  1307→                  />
+  1308→                </div>
+  1309→              </div>
+  1310→            ) : (
+  1311→              <Button onClick={() => void exportVideo()} className="w-full" size="lg">
+  1312→                <Clapperboard className="size-4" />
+  1313→                Export video
+  1314→              </Button>
+  1315→            )}
+  1316→          </ControlsCard>
+  1317→
+  1318→          <ControlsCard title="Output summary">
+  1319→            <StatRow label="Resolution" value={`${dims.w} × ${dims.h}`} />
+  1320→            <StatRow label="Frame rate" value={`${settings.fps} fps`} />
+  1321→            <StatRow
+  1322→              label="Length"
+  1323→              value={
+  1324→                settings.exportLength === "full"
+  1325→                  ? formatTime(duration)
+  1326→                  : formatTime(Math.min(duration, Number(settings.exportLength)))
+  1327→              }
+  1328→            />
+  1329→            <StatRow
+  1330→              label="Container"
+  1331→              value={pickMime().ext.toUpperCase()}
+  1332→              accent
+  1333→            />
+  1334→          </ControlsCard>
+  1335→
+  1336→          <InfoBanner>
+  1337→            Export records in real time, so a 3-minute song takes 3 minutes —
+  1338→            and the tab needs to stay in the foreground. Browsers that support
+  1339→            MP4 recording get an MP4; others get WebM, which YouTube, TikTok
+  1340→            and every major editor accept too.
+  1341→          </InfoBanner>
+  1342→        </div>
+  1343→      </ToolGrid>
+  1344→    </ToolPage>
+  1345→  );
+  1346→}
+  1347→
