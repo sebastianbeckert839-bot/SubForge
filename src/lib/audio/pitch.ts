@@ -41,6 +41,12 @@ export interface BassAnalysis {
   medianF0: number;
   /** 10th..90th percentile range of valid f0 values */
   rangeF0: [number, number];
+  /**
+   * share of frames that passed the bass-dominance gate (0..1) — the
+   * "how much of this track is actually bass" signal, exposed for
+   * low-confidence detection on vocal-heavy material
+   */
+  bassDominance: number;
 }
 
 const DECIM_TARGET_FS = 1000;
@@ -56,14 +62,21 @@ export async function analyzeBass(
 ): Promise<BassAnalysis> {
   // 1) mono + anti-alias low-pass + decimate
   let mono = mixdown(chs);
+  const D = Math.max(1, Math.round(fs / DECIM_TARGET_FS));
+  const fsD = fs / D;
+  // full-band reference for the bass-dominance gate — snapshotted BEFORE
+  // the low-pass so it still contains everything (vocals, hats, synths).
+  // Aliasing from decimating an unfiltered signal only folds energy around,
+  // which is exactly what a TOTAL-energy estimate wants.
+  const fullDecim = new Float32Array(Math.floor(mono.length / D));
+  for (let i = 0; i < fullDecim.length; i++) fullDecim[i] = mono[i * D];
   const lp = designBiquad({ type: "lowpass", freq: 560 }, fs);
   applyBiquadInPlace(mono, lp);
   applyBiquadInPlace(mono, lp);
-  const D = Math.max(1, Math.round(fs / DECIM_TARGET_FS));
-  const fsD = fs / D;
   const decim = new Float32Array(Math.floor(mono.length / D));
   for (let i = 0; i < decim.length; i++) decim[i] = mono[i * D];
   mono = decim;
+  const nFrames = Math.max(1, Math.floor((mono.length - FRAME) / HOP) + 1);
 
   // 2) bass-band signal (30–250 Hz in decimated domain) for the envelope
   const bassSig = mono.slice();
@@ -73,8 +86,40 @@ export async function analyzeBass(
   applyBiquadInPlace(bassSig, lp2);
   const { envDb } = envelopeRmsDb(bassSig, FRAME, HOP);
 
+  // 2b) bass-dominance gate. A singing voice is periodic, so the
+  // autocorrelation happily locks onto its fundamental — male fundamentals
+  // sit right inside 80–250 Hz. The difference from a real bassline is
+  // SPECTRAL: a bass note puts most of the track's energy inside 30–250 Hz,
+  // while a voice carries almost all of its energy up in the formants
+  // (300 Hz–3 kHz) and leaves only a weak fundamental down low. So for each
+  // frame we require the 30–250 Hz band to be within DOMINANCE_DB of the
+  // full mix — frames that fail are almost always vocals masquerading as
+  // bass, and their f0 is invalidated so the sub goes silent instead of
+  // gliding along with the melody (the "sweeping bass under the vocals"
+  // bug). The decision is median-filtered over 5 frames so a single
+  // borderline frame can't stutter the sub.
+  const { envDb: envFullDb } = envelopeRmsDb(fullDecim, FRAME, HOP);
+  const DOMINANCE_DB = -12;
+  const gate: number[] = [];
+  for (let f = 0; f < nFrames; f++) {
+    const bass = f < envDb.length ? envDb[f] : -Infinity;
+    const full = f < envFullDb.length ? envFullDb[f] : -Infinity;
+    // very quiet frames (silence/noise floor) are handled by the confidence
+    // and envelope gates downstream — only reject frames where the mix is
+    // loud but the bass band is comparatively tiny
+    const loud = full > -60;
+    gate.push(loud && bass - full > DOMINANCE_DB ? 1 : 0);
+  }
+  // 5-frame median of the boolean gate
+  const gateSm = new Uint8Array(nFrames);
+  for (let f = 0; f < nFrames; f++) {
+    let ones = 0;
+    for (let j = Math.max(0, f - 2); j <= Math.min(nFrames - 1, f + 2); j++)
+      if (gate[j]) ones++;
+    gateSm[f] = ones >= 3 ? 1 : 0;
+  }
+
   // 3) frame-wise autocorrelation
-  const nFrames = Math.max(1, Math.floor((mono.length - FRAME) / HOP) + 1);
   const fftSize = 512;
   const fft = new FFT(fftSize);
   const re = new Float64Array(fftSize);
@@ -153,6 +198,15 @@ export async function analyzeBass(
     }
   }
 
+  // apply the bass-dominance gate (2b): kill f0 on frames where the bass
+  // band was far below the full mix — almost always a voice, not bass
+  for (let f = 0; f < nFrames; f++) {
+    if (!gateSm[f]) {
+      f0[f] = 0;
+      conf[f] = 0;
+    }
+  }
+
   // 4) median filter + octave correction + light smoothing
   let track = medianFilterSparse(f0, 5);
 
@@ -215,5 +269,6 @@ export async function analyzeBass(
     envDb,
     medianF0: median,
     rangeF0: [p10, p90],
+    bassDominance: nFrames > 0 ? gate.reduce((a, b) => a + b, 0) / nFrames : 0,
   };
 }

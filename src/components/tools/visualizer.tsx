@@ -54,19 +54,54 @@ import {
 /* Mime detection                                                      */
 /* ------------------------------------------------------------------ */
 
-function pickMime(): { mime: string; ext: string } {
-  if (typeof MediaRecorder === "undefined") return { mime: "", ext: "webm" };
-  const cands: [string, string][] = [
+/**
+ * Choose a recording format that ACTUALLY plays everywhere.
+ *
+ * The critical part is the audio codec, not the container: Chrome happily
+ * records bare `video/mp4` as VP9 + Opus when it has no system AAC encoder
+ * (most Linux boxes, some Chrome builds). That file LOOKS like an MP4 but
+ * iPhone Photos, QuickTime, Windows Media Player and CapCut play its audio
+ * garbled or not at all — "the export sounds ass". So:
+ *   1. MP4 with H.264 + AAC (several profiles probed) — plays literally
+ *      everywhere. Available wherever the platform exposes an AAC encoder.
+ *   2. MP4 with H.264 + Opus — video decodes universally; audio is fine in
+ *      Chrome, Android, VLC and the TikTok/YouTube ingest pipelines, only
+ *      Apple's own players choke on it.
+ *   3. WebM (VP9 + Opus) — an honest container: everything that can open
+ *      it can play its audio.
+ * Bare `video/mp4` is deliberately NEVER used.
+ */
+function pickMime(): { mime: string; ext: string; label: string; opus: boolean } {
+  if (typeof MediaRecorder === "undefined")
+    return { mime: "", ext: "webm", label: "", opus: true };
+  const mp4Aac: [string, string][] = [
     ['video/mp4;codecs="avc1.640028,mp4a.40.2"', "mp4"],
-    ["video/mp4", "mp4"],
+    ['video/mp4;codecs="avc1.4D401E,mp4a.40.2"', "mp4"],
+    ['video/mp4;codecs="avc1.42E01E,mp4a.40.2"', "mp4"],
+    ["video/mp4;codecs=avc1,mp4a.40.2", "mp4"],
+  ];
+  for (const [m, ext] of mp4Aac) {
+    if (MediaRecorder.isTypeSupported(m))
+      return { mime: m, ext, label: "MP4 · H.264 + AAC", opus: false };
+  }
+  if (MediaRecorder.isTypeSupported('video/mp4;codecs="avc1,opus"')) {
+    return {
+      mime: 'video/mp4;codecs="avc1,opus"',
+      ext: "mp4",
+      label: "MP4 · H.264 + Opus",
+      opus: true,
+    };
+  }
+  const webm: [string, string][] = [
     ["video/webm;codecs=vp9,opus", "webm"],
     ["video/webm;codecs=vp8,opus", "webm"],
     ["video/webm", "webm"],
   ];
-  for (const [m, ext] of cands) {
-    if (MediaRecorder.isTypeSupported(m)) return { mime: m, ext };
+  for (const [m, ext] of webm) {
+    if (MediaRecorder.isTypeSupported(m))
+      return { mime: m, ext, label: "WebM · VP9 + Opus", opus: true };
   }
-  return { mime: "", ext: "webm" };
+  return { mime: "", ext: "webm", label: "", opus: true };
 }
 
 /* ------------------------------------------------------------------ */
@@ -273,6 +308,8 @@ export default function VisualizerTool() {
   }, [baseName]);
 
   const dims = useMemo(() => videoDims(settings), [settings]);
+  // recording capabilities don't change mid-session — probe once
+  const exportFmt = useMemo(() => pickMime(), []);
 
   // size the preview canvas whenever the format/resolution changes
   useEffect(() => {
@@ -549,7 +586,7 @@ export default function VisualizerTool() {
       toast.error("Your browser can't record video. Try Chrome or Edge.");
       return;
     }
-    const { mime, ext } = pickMime();
+    const { mime, ext, label, opus } = pickMime();
     if (!mime) {
       toast.error("No supported video encoder found in this browser.");
       return;
@@ -558,6 +595,14 @@ export default function VisualizerTool() {
     pause();
     cancelExportRef.current = false;
     setExportState({ running: true, progress: 0 });
+
+    // keep the tab awake: rAF stops entirely in hidden tabs, which would
+    // freeze the video while the audio keeps recording
+    const visibilityWarn = () => {
+      if (document.hidden)
+        toast.warning("Keep this tab visible while exporting — hidden tabs can't render frames.");
+    };
+    document.addEventListener("visibilitychange", visibilityWarn);
 
     try {
       const s = settingsRef.current;
@@ -590,7 +635,7 @@ export default function VisualizerTool() {
       const rec = new MediaRecorder(stream, {
         ...(mime ? { mimeType: mime } : {}),
         videoBitsPerSecond: s.bitrateMbps * 1_000_000,
-        audioBitsPerSecond: 192_000,
+        audioBitsPerSecond: 256_000,
       });
       const chunks: BlobPart[] = [];
       rec.ondataavailable = (e) => {
@@ -609,10 +654,24 @@ export default function VisualizerTool() {
       rec.start(500);
       const t0 = audioCtx.currentTime;
       src.start(0, 0, totalSec);
+      // small tail so the encoder never cuts the last audio chunk
+      const endAt = totalSec + 0.15;
 
       let lastUi = 0;
       await new Promise<void>((resolve) => {
-        const loop = (ts: number) => {
+        let stopped = false;
+        let lastTick = 0;
+        const finish = () => {
+          if (stopped) return;
+          stopped = true;
+          clearInterval(iv);
+          resolve();
+        };
+        const tick = () => {
+          const now = performance.now();
+          // rAF + interval both feed this — skip if we just rendered
+          if (now - lastTick < (1000 / s.fps) * 0.5) return;
+          lastTick = now;
           const elapsed = audioCtx.currentTime - t0;
           analyser.getByteFrequencyData(freq);
           analyser.getByteTimeDomainData(time);
@@ -625,27 +684,29 @@ export default function VisualizerTool() {
             time,
             sampleRate: fs,
             settings: settingsRef.current,
-            t: ts / 1000,
-            progress: totalSec > 0 ? elapsed / totalSec : 0,
+            t: now / 1000,
+            progress: totalSec > 0 ? Math.min(1, elapsed / totalSec) : 0,
             dt,
             bgImg: bgImgRef.current,
             centerImg: centerImgRef.current,
             state,
           });
-          if (ts - lastUi > 250) {
-            lastUi = ts;
+          if (now - lastUi > 250) {
+            lastUi = now;
             setExportState({
               running: true,
               progress: Math.min(0.999, elapsed / totalSec),
             });
           }
-          if (cancelExportRef.current || elapsed >= totalSec) {
-            resolve();
-            return;
-          }
-          requestAnimationFrame(loop);
+          if (cancelExportRef.current || elapsed >= endAt) finish();
         };
-        requestAnimationFrame(loop);
+        const rafLoop = () => {
+          if (stopped) return;
+          tick();
+          if (!stopped) requestAnimationFrame(rafLoop);
+        };
+        const iv = setInterval(tick, 1000 / s.fps);
+        requestAnimationFrame(rafLoop);
       });
 
       try {
@@ -658,14 +719,16 @@ export default function VisualizerTool() {
       for (const t of stream.getTracks()) t.stop();
       analyser.disconnect();
       dest.disconnect();
-
       if (cancelExportRef.current) {
         toast.info("Export cancelled.");
       } else {
         downloadBlob(blob, `${baseName || "track"}-visualizer.${ext}`);
+        const hint = opus
+          ? " (Opus audio: plays in Chrome, Android, VLC and TikTok/YouTube uploads — iPhone Photos may not play the sound)"
+          : "";
         toast.success(
-          `Video exported — ${ext.toUpperCase()}, ${w}×${h} @ ${s.fps}fps, ` +
-            `${(blob.size / (1024 * 1024)).toFixed(1)} MB`
+          `Video exported — ${label}, ${w}×${h} @ ${s.fps}fps, ` +
+            `${(blob.size / (1024 * 1024)).toFixed(1)} MB${hint}`
         );
         fetch("/api/track", {
           method: "POST",
@@ -679,6 +742,7 @@ export default function VisualizerTool() {
         e instanceof Error ? e.message : "Export failed — try a shorter clip or 720p."
       );
     } finally {
+      document.removeEventListener("visibilitychange", visibilityWarn);
       setExportState({ running: false, progress: 0 });
     }
   }, [channels, fs, duration, exportState.running, pause, baseName]);
@@ -1327,17 +1391,18 @@ export default function VisualizerTool() {
               }
             />
             <StatRow
-              label="Container"
-              value={pickMime().ext.toUpperCase()}
+              label="Format"
+              value={exportFmt.label || "—"}
               accent
             />
           </ControlsCard>
 
           <InfoBanner>
             Export records in real time, so a 3-minute song takes 3 minutes —
-            and the tab needs to stay in the foreground. Browsers that support
-            MP4 recording get an MP4; others get WebM, which YouTube, TikTok
-            and every major editor accept too.
+            and the tab needs to stay visible while it renders. Your browser
+            records {exportFmt.label || "WebM"}{exportFmt.opus
+              ? " — audio plays in Chrome, Android, VLC and on YouTube/TikTok uploads; some Apple players may not play Opus sound"
+              : " — universal compatibility, plays and edits everywhere"}.
           </InfoBanner>
         </div>
       </ToolGrid>

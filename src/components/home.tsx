@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
 import {
   Search,
   ArrowRight,
@@ -28,6 +29,62 @@ import {
 import { toolHref } from "@/components/hash-router";
 import { ToolIcon } from "@/components/tool-ui";
 import { formatCount } from "@/lib/audio/engine";
+
+/* ------------------------------------------------------------------ */
+/* Motion primitives                                                   */
+/* ------------------------------------------------------------------ */
+
+const fadeUp = {
+  hidden: { opacity: 0, y: 14 },
+  show: (i: number) => ({
+    opacity: 1,
+    y: 0,
+    transition: { delay: 0.05 * i, duration: 0.45, ease: "easeOut" as const },
+  }),
+};
+
+const reveal = {
+  initial: { opacity: 0, y: 10 },
+  whileInView: { opacity: 1, y: 0 },
+  viewport: { once: true, margin: "-40px" },
+};
+
+/** tiny live equalizer — the site's audio heartbeat */
+function EqBars({ className = "" }: { className?: string }) {
+  return (
+    <span className={`flex h-3.5 items-end gap-[2.5px] ${className}`} aria-hidden>
+      {[0.9, 0.45, 1.15, 0.6, 0.8, 1.05].map((d, i) => (
+        <span
+          key={i}
+          className="sf-eq-bar w-[3px] rounded-full bg-primary"
+          style={{ height: "100%", animationDelay: `${i * 0.13}s`, animationDuration: `${d}s` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+/** animated integer counter */
+function CountUp({ value }: { value: number }) {
+  const [display, setDisplay] = useState(0);
+  useEffect(() => {
+    let raf = 0;
+    const t0 = performance.now();
+    const reduce =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // reduced motion → duration 0, so the first frame lands on the value
+    const dur = reduce ? 0 : 900;
+    const step = (t: number) => {
+      const u = Math.min(1, (t - t0) / dur);
+      setDisplay(Math.round(value * (1 - Math.pow(1 - u, 3))));
+      if (u < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return <span className="tabular-nums">{formatCount(display)}</span>;
+}
 
 /* ------------------------------------------------------------------ */
 /* Static spectrum diagram — literally shows what the Rebasser does     */
@@ -122,9 +179,16 @@ function SpectrumDiagram() {
       {/* silence baseline */}
       <line x1={padL} y1={base} x2={W - padR} y2={base} className="stroke-border" />
 
-      {/* the spectrum itself */}
-      <path d={area} className="fill-primary/10" />
-      <path d={line} className="stroke-primary" strokeWidth={1.75} fill="none" strokeLinejoin="round" />
+      {/* the spectrum itself — curve draws in, area fades in behind it */}
+      <path d={area} className="sf-fade-in fill-primary/10" />
+      <path
+        d={line}
+        pathLength={1}
+        className="sf-draw-line stroke-primary"
+        strokeWidth={1.75}
+        fill="none"
+        strokeLinejoin="round"
+      />
 
       {/* the rebass band */}
       <rect
@@ -132,7 +196,7 @@ function SpectrumDiagram() {
         y={top - 6}
         width={bx1 - bx0}
         height={base - top + 6}
-        className="fill-primary/20 stroke-primary"
+        className="sf-fade-in fill-primary/20 stroke-primary"
         strokeWidth={1}
       />
       <text x={bx1 + 6} y={top - 12} className="fill-primary font-mono" fontSize={13}>
@@ -223,7 +287,13 @@ const CAPABILITIES = [
 
 function WhatItDoes() {
   return (
-    <div className="rounded-xl border bg-card p-6 sm:p-7">
+    <motion.div
+      variants={fadeUp}
+      custom={3}
+      initial="hidden"
+      animate="show"
+      className="rounded-xl border bg-card p-6 shadow-sm sm:p-7"
+    >
       <h2 className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
         What SubForge does
       </h2>
@@ -243,7 +313,7 @@ function WhatItDoes() {
         Runs 100% locally in your browser. Files never get uploaded. Export
         to WAV (16/24/32-bit) or MP3 (up to 320 kbps).
       </p>
-    </div>
+    </motion.div>
   );
 }
 
@@ -261,9 +331,11 @@ function FeaturedCard({
   const tool = TOOLS.find((t) => t.id === id);
   if (!tool) return null;
   return (
-    <a
+    <motion.a
       href={toolHref(id)}
-      className="group relative flex flex-col rounded-xl border bg-card p-6 transition-colors hover:border-primary/50"
+      {...reveal}
+      transition={{ duration: 0.35, ease: "easeOut" }}
+      className="group relative flex flex-col rounded-xl border bg-card p-6 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
     >
       <div className="flex items-center gap-3.5">
         <span className="bg-brand flex size-11 shrink-0 items-center justify-center rounded-lg">
@@ -288,7 +360,7 @@ function FeaturedCard({
           </span>
         ))}
       </div>
-    </a>
+    </motion.a>
   );
 }
 
@@ -296,11 +368,15 @@ function FeaturedCard({
 /* Compact tool card                                                   */
 /* ------------------------------------------------------------------ */
 
-function ToolCard({ tool, uses }: { tool: ToolMeta; uses?: number }) {
+function ToolCard({ tool, uses, index }: { tool: ToolMeta; uses?: number; index: number }) {
   return (
-    <a
+    <motion.a
       href={toolHref(tool.id)}
-      className="group flex flex-col rounded-xl border bg-card p-5 transition-colors hover:border-primary/40"
+      initial={{ opacity: 0, y: 10 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, margin: "-30px" }}
+      transition={{ duration: 0.3, delay: (index % 3) * 0.05, ease: "easeOut" }}
+      className="group flex flex-col rounded-xl border bg-card p-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md"
     >
       <div className="flex items-start gap-3.5">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground transition-colors group-hover:border-primary/40 group-hover:text-primary">
@@ -322,11 +398,11 @@ function ToolCard({ tool, uses }: { tool: ToolMeta; uses?: number }) {
         </span>
         {uses != null && uses > 0 ? (
           <span className="font-mono text-[11px] text-muted-foreground/70">
-            {formatCount(uses)} {uses === 1 ? "use" : "uses"}
+            {uses === 1 ? "1 use" : <>{formatCount(uses)} uses</>}
           </span>
         ) : null}
       </div>
-    </a>
+    </motion.a>
   );
 }
 
@@ -377,50 +453,83 @@ export function Home() {
       <section className="border-b">
         <div className="mx-auto grid w-full max-w-6xl items-start gap-10 px-4 py-12 sm:px-6 sm:py-16 lg:grid-cols-[1fr_440px] lg:gap-12">
           <div>
-            <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted-foreground">
-              {TOOLS.length} tools · free · runs locally
-            </p>
-            <h1 className="mt-4 text-3xl font-bold leading-[1.15] tracking-tight sm:text-4xl lg:text-[2.6rem]">
+            <motion.p
+              variants={fadeUp}
+              custom={0}
+              initial="hidden"
+              animate="show"
+              className="flex items-center gap-2.5 font-mono text-xs uppercase tracking-[0.18em] text-muted-foreground"
+            >
+              <EqBars />
+              <span>
+                {TOOLS.length} tools · free · runs locally
+              </span>
+            </motion.p>
+            <motion.h1
+              variants={fadeUp}
+              custom={1}
+              initial="hidden"
+              animate="show"
+              className="mt-4 text-3xl font-bold leading-[1.15] tracking-tight sm:text-4xl lg:text-[2.6rem]"
+            >
               The online rebasser for people who care about the low end.
-            </h1>
-            <p className="mt-5 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg">
+            </motion.h1>
+            <motion.p
+              variants={fadeUp}
+              custom={2}
+              initial="hidden"
+              animate="show"
+              className="mt-5 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg"
+            >
               Drop in any song and rebuild its bass from scratch, in whatever
               frequency band you want. Or boost what&apos;s already there by
               up to +15 dB without a hint of distortion. Then render it all
               into a 1080p60 visualizer video for YouTube or TikTok — plus
               slowed + reverb, nightcore, 8D, vocal removal and{" "}
               {TOOLS.length - 3} more tools.
-            </p>
-            <div className="mt-7 flex flex-wrap gap-3">
+            </motion.p>
+            <motion.div
+              variants={fadeUp}
+              custom={3}
+              initial="hidden"
+              animate="show"
+              className="mt-7 flex flex-wrap gap-3"
+            >
               <a
                 href={toolHref("rebasser")}
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-orange-600 px-5 font-semibold text-white transition-colors hover:bg-orange-700 dark:bg-orange-500 dark:hover:bg-orange-600"
+                className="inline-flex h-11 items-center gap-2 rounded-lg bg-orange-600 px-5 font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-orange-700 hover:shadow-md active:scale-[0.98] dark:bg-orange-500 dark:hover:bg-orange-600"
               >
                 Open the Rebasser
                 <ArrowRight className="size-4" />
               </a>
               <a
                 href={toolHref("visualizer")}
-                className="inline-flex h-11 items-center gap-2 rounded-lg border bg-card px-5 font-semibold transition-colors hover:border-orange-600/50 hover:text-orange-600 dark:hover:border-orange-500/50 dark:hover:text-orange-500"
+                className="inline-flex h-11 items-center gap-2 rounded-lg border bg-card px-5 font-semibold transition-all duration-200 hover:-translate-y-0.5 hover:border-orange-600/50 hover:text-orange-600 hover:shadow-md active:scale-[0.98] dark:hover:border-orange-500/50 dark:hover:text-orange-500"
               >
                 <Clapperboard className="size-4" />
                 Make a video
               </a>
               <a
                 href="#tools"
-                className="inline-flex h-11 items-center rounded-lg border bg-card px-5 font-semibold transition-colors hover:border-orange-600/50 hover:text-orange-600 dark:hover:border-orange-500/50 dark:hover:text-orange-500"
+                className="inline-flex h-11 items-center rounded-lg border bg-card px-5 font-semibold transition-all duration-200 hover:-translate-y-0.5 hover:border-orange-600/50 hover:text-orange-600 hover:shadow-md active:scale-[0.98] dark:hover:border-orange-500/50 dark:hover:text-orange-500"
               >
                 Browse all tools
               </a>
-            </div>
-            <p className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-muted-foreground">
+            </motion.div>
+            <motion.p
+              variants={fadeUp}
+              custom={4}
+              initial="hidden"
+              animate="show"
+              className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-muted-foreground"
+            >
               <span className="flex items-center gap-1.5">
                 <Lock className="size-3.5" /> files stay on your device
               </span>
               <span className="flex items-center gap-1.5">
                 <Download className="size-3.5" /> WAV + MP3 export
               </span>
-            </p>
+            </motion.p>
           </div>
           <WhatItDoes />
         </div>
@@ -428,10 +537,14 @@ export function Home() {
 
       {/* ---------------- featured tools ---------------- */}
       <section className="mx-auto w-full max-w-6xl px-4 pt-10 sm:px-6">
-        <div className="mb-4 flex items-center gap-3">
+        <motion.div
+          {...reveal}
+          transition={{ duration: 0.35, ease: "easeOut" }}
+          className="mb-4 flex items-center gap-3"
+        >
           <h2 className="text-lg font-bold tracking-tight">Start here</h2>
           <div className="h-px flex-1 bg-border" />
-        </div>
+        </motion.div>
         <div className="grid gap-4 md:grid-cols-2">
           <FeaturedCard
             id="rebasser"
@@ -451,8 +564,8 @@ export function Home() {
               specs={[
                 "1080p 60fps export",
                 "16:9 · 9:16 · 1:1 · 4:5",
-                "10 presets",
-                "live preview",
+                "13 presets",
+                "your photos in the frame",
               ]}
             />
           </div>
@@ -517,8 +630,9 @@ export function Home() {
             />
           </div>
           {stats && stats.totalToolUses > 0 ? (
-            <span className="ml-auto hidden shrink-0 text-xs text-muted-foreground lg:block">
-              {formatCount(stats.totalToolUses)} tracks forged so far
+            <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground lg:flex">
+              <span className="sf-pulse-dot inline-block size-1.5 rounded-full bg-primary" aria-hidden />
+              <CountUp value={stats.totalToolUses} /> tracks forged so far
             </span>
           ) : null}
         </div>
@@ -543,8 +657,8 @@ export function Home() {
                   <div className="h-px flex-1 bg-border" />
                 </div>
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {group.tools.map((t) => (
-                    <ToolCard key={t.id} tool={t} uses={stats?.tools?.[t.id]} />
+                  {group.tools.map((t, i) => (
+                    <ToolCard key={t.id} tool={t} uses={stats?.tools?.[t.id]} index={i} />
                   ))}
                 </div>
               </div>

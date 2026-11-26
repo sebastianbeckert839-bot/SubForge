@@ -163,3 +163,82 @@ canvas:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
+
+/* ------------------------------------------------------------------ */
+/* Motion accents                                                      */
+/* ------------------------------------------------------------------ */
+
+/* hero equalizer bars — a small live "audio is playing" mark */
+@keyframes sf-eq {
+  0%,
+  100% {
+    transform: scaleY(0.22);
+  }
+  35% {
+    transform: scaleY(1);
+  }
+  70% {
+    transform: scaleY(0.45);
+  }
+}
+.sf-eq-bar {
+  transform-origin: bottom;
+  animation: sf-eq 1.15s ease-in-out infinite;
+}
+
+/* spectrum curve draw-in (uses pathLength=1 normalization) */
+@keyframes sf-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.sf-draw-line {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: sf-draw 1.4s cubic-bezier(0.4, 0, 0.2, 1) 0.25s forwards;
+}
+@keyframes sf-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.sf-fade-in {
+  opacity: 0;
+  animation: sf-fade-in 0.9s ease-out 0.9s forwards;
+}
+
+/* soft pulsing glow dot (used on "live" accents) */
+@keyframes sf-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.12);
+  }
+}
+.sf-pulse-dot {
+  animation: sf-pulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-eq-bar,
+  .sf-draw-line,
+  .sf-fade-in,
+  .sf-pulse-dot {
+    animation: none;
+  }
+  .sf-eq-bar {
+    transform: scaleY(0.55);
+  }
+  .sf-draw-line,
+  .sf-fade-in {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
