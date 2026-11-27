@@ -1,0 +1,1760 @@
+     1→/**
+     2→ * Visualizer engine — pure canvas rendering shared by the live preview and
+     3→ * the exported video, so what you see is exactly what you get.
+     4→ *
+     5→ * Styles: bars / mirror / radial / freq-wave / wave +
+     6→ *   halo  — smooth circular spectrum ring around your photo
+     7→ *           (top of the ring = bass, bottom = highs, sides = mids)
+     8→ *   vinyl — your art spinning on a record with a reacting ring
+     9→ *   ripple — rings pulse outward from your art on bass hits
+    10→ *
+    11→ * Everything is customizable on every style: photo backgrounds with blur /
+    12→ * darken / bass pulse, floating particles, custom fonts, draggable text and
+    13→ * visualizer placement, colors, glow, sensitivity and more — plus the live
+    14→ * bass-frequency readout (the exact note the bass is playing, anywhere on
+    15→ * the frame, fully styled).
+    16→ */
+    17→
+    18→import { noteNameFromHz } from "@/lib/audio/engine";
+    19→import type { BassLiveTrack } from "./bass-live";
+    20→
+    21→export type VizPreset =
+    22→  | "bars"
+    23→  | "mirror"
+    24→  | "radial"
+    25→  | "freq-wave"
+    26→  | "wave"
+    27→  | "halo"
+    28→  | "vinyl"
+    29→  | "ripple";
+    30→export type ColorMode = "solid" | "gradient" | "rainbow";
+    31→export type VizFormat = "16:9" | "9:16" | "1:1" | "4:5";
+    32→export type TextFont =
+    33→  | "system"
+    34→  | "modern"
+    35→  | "display"
+    36→  | "grotesk"
+    37→  | "condensed"
+    38→  | "elegant"
+    39→  | "handwritten"
+    40→  | "serif"
+    41→  | "mono";
+    42→export type TextAlign = "left" | "center" | "right";
+    43→export type FreqStyle = "plain" | "glow" | "box" | "bar";
+    44→
+    45→export interface VizSettings {
+    46→  preset: VizPreset;
+    47→  /** number of bars / spectrum points (bar, radial and ring styles) */
+    48→  barCount: number;
+    49→  /** 0..0.9 — gap between bars as a fraction of the bar slot */
+    50→  barGap: number;
+    51→  roundedBars: boolean;
+    52→  colorMode: ColorMode;
+    53→  color1: string;
+    54→  color2: string;
+    55→  bg: string;
+    56→  /** 0..100 */
+    57→  glow: number;
+    58→  /** 0..0.95 → AnalyserNode.smoothingTimeConstant */
+    59→  smoothing: number;
+    60→  /** 0.4..3 */
+    61→  sensitivity: number;
+    62→  /** stroke width for the line + ring styles, px at 1080p reference */
+    63→  lineWidth: number;
+    64→  fillWave: boolean;
+    65→  /** 0..2 rotation speed (radial bars, halo spin, vinyl spin, ripple speed) */
+    66→  rotateSpeed: number;
+    67→  showTitle: boolean;
+    68→  titleText: string;
+    69→  showProgress: boolean;
+    70→  format: VizFormat;
+    71→  /** true → 720p, false → 1080p */
+    72→  res720: boolean;
+    73→  fps: 30 | 60;
+    74→  bitrateMbps: number;
+    75→  exportLength: "full" | 15 | 30 | 60;
+    76→
+    77→  /* ---------------- background & atmosphere -------------------------- */
+    78→  /** image URL / data-URL behind everything; "use-center" mirrors the
+    79→   *  center artwork as a blurred background (the album-art look) */
+    80→  bgImage: string | null;
+    81→  /** static gaussian blur on the background image, px */
+    82→  bgBlur: number;
+    83→  /** static dark overlay over the background image, 0..0.9 */
+    84→  bgDark: number;
+    85→  /** 0..1 — bass hits push the background extra dark + blurry for a beat */
+    86→  bgBass: number;
+    87→  /** 0..1 radial vignette */
+    88→  vignette: number;
+    89→  /** floating dust particles, count 0..140 */
+    90→  particles: number;
+    91→  /** particle drift speed multiplier, 0.2..3 */
+    92→  particleSpeed: number;
+    93→
+    94→  /* ---------------- text --------------------------------------------- */
+    95→  showArtist: boolean;
+    96→  artistText: string;
+    97→  font: TextFont;
+    98→  /** title size multiplier, 0.4..3 */
+    99→  titleScale: number;
+   100→  /** artist size multiplier, 0.4..3 */
+   101→  artistScale: number;
+   102→  textUppercase: boolean;
+   103→  textColor: string;
+   104→  /** normalized anchor; y < 0 → auto (bottom area of the frame) */
+   105→  textPos: { x: number; y: number };
+   106→  align: TextAlign;
+   107→
+   108→  /* ---------------- visualizer placement ------------------------------ */
+   109→  /** normalized anchor; y < 0 → auto (per-preset default) */
+   110→  vizPos: { x: number; y: number };
+   111→
+   112→  /* ---------------- center art (radial / halo / vinyl / ripple) ------ */
+   113→  centerImage: string | null;
+   114→  /** fraction of min(w,h), 0.08..0.45 */
+   115→  centerSize: number;
+   116→  /** 0 = square, 1 = circle */
+   117→  centerRound: number;
+   118→
+   119→  /* ---------------- ring styles -------------------------------------- */
+   120→  /** thickness of the halo / vinyl / ripple band as a fraction of
+   121→   *  min(w,h), 0.04..0.3 */
+   122→  haloSpread: number;
+   123→
+   124→  /* ---------------- live bass frequency readout ---------------------- */
+   125→  /** show the live bass frequency readout overlay */
+   126→  showFreq: boolean;
+   127→  /** normalized anchor of the readout block (block is centered on it) */
+   128→  freqPos: { x: number; y: number };
+   129→  /** readout size multiplier, 0.4..3 */
+   130→  freqScale: number;
+   131→  /** readout text color */
+   132→  freqColor: string;
+   133→  /** readout font */
+   134→  freqFont: TextFont;
+   135→  /** readout look: plain text / glowing / boxed / boxed + level bar */
+   136→  freqStyle: FreqStyle;
+   137→  /** show the note name next to the Hz value */
+   138→  freqShowNote: boolean;
+   139→  /** decimals on the Hz value: 0, 1 or 2 */
+   140→  freqDecimals: 0 | 1 | 2;
+   141→  /** small label above the number ("BASS", "SUB", custom) */
+   142→  freqLabel: string;
+   143→}
+   144→
+   145→export const DEFAULT_SETTINGS: VizSettings = {
+   146→  preset: "bars",
+   147→  barCount: 64,
+   148→  barGap: 0.3,
+   149→  roundedBars: true,
+   150→  colorMode: "gradient",
+   151→  color1: "#f97316",
+   152→  color2: "#fbbf24",
+   153→  bg: "#0b0b0d",
+   154→  glow: 45,
+   155→  smoothing: 0.8,
+   156→  sensitivity: 1.2,
+   157→  lineWidth: 5,
+   158→  fillWave: true,
+   159→  rotateSpeed: 0.4,
+   160→  showTitle: true,
+   161→  titleText: "",
+   162→  showProgress: true,
+   163→  format: "16:9",
+   164→  res720: false,
+   165→  fps: 60,
+   166→  bitrateMbps: 16,
+   167→  exportLength: "full",
+   168→  bgImage: null,
+   169→  bgBlur: 8,
+   170→  bgDark: 0.25,
+   171→  bgBass: 0,
+   172→  vignette: 0,
+   173→  particles: 0,
+   174→  particleSpeed: 1,
+   175→  showArtist: false,
+   176→  artistText: "",
+   177→  font: "system",
+   178→  titleScale: 1,
+   179→  artistScale: 0.7,
+   180→  textUppercase: false,
+   181→  textColor: "#f4f4f5",
+   182→  textPos: { x: 0.5, y: -1 },
+   183→  align: "center",
+   184→  vizPos: { x: 0.5, y: -1 },
+   185→  centerImage: null,
+   186→  centerSize: 0.3,
+   187→  centerRound: 0,
+   188→  haloSpread: 0.16,
+   189→  showFreq: true,
+   190→  freqPos: { x: 0.5, y: 0.14 },
+   191→  freqScale: 1,
+   192→  freqColor: "#f4f4f5",
+   193→  freqFont: "mono",
+   194→  freqStyle: "glow",
+   195→  freqShowNote: true,
+   196→  freqDecimals: 1,
+   197→  freqLabel: "BASS",
+   198→};
+   199→
+   200→/* ------------------------------------------------------------------ */
+   201→/* Fonts                                                               */
+   202→/* ------------------------------------------------------------------ */
+   203→
+   204→/** display fonts for the text overlays (loaded via the Google Fonts
+   205→ *  stylesheet injected by the tool; canvas falls back to system-ui until
+   206→ *  the font arrives) */
+   207→export const FONT_OPTIONS: { value: TextFont; label: string; family: string }[] =
+   208→  [
+   209→    {
+   210→      value: "system",
+   211→      label: "System Sans — clean",
+   212→      family: "system-ui, -apple-system, 'Segoe UI', sans-serif",
+   213→    },
+   214→    { value: "modern", label: "Montserrat — modern bold", family: "'Montserrat', system-ui, sans-serif" },
+   215→    { value: "display", label: "Bebas Neue — tall display", family: "'Bebas Neue', 'Montserrat', sans-serif" },
+   216→    { value: "grotesk", label: "Space Grotesk — techy", family: "'Space Grotesk', system-ui, sans-serif" },
+   217→    { value: "condensed", label: "Oswald — condensed impact", family: "'Oswald', system-ui, sans-serif" },
+   218→    { value: "elegant", label: "Playfair Display — elegant serif", family: "'Playfair Display', Georgia, serif" },
+   219→    { value: "handwritten", label: "Caveat — handwritten", family: "'Caveat', cursive" },
+   220→    { value: "serif", label: "Classic Serif", family: "Georgia, 'Times New Roman', serif" },
+   221→    { value: "mono", label: "Monospace", family: "ui-monospace, 'Courier New', monospace" },
+   222→  ];
+   223→
+   224→export function fontFamily(key: TextFont): string {
+   225→  return FONT_OPTIONS.find((f) => f.value === key)?.family ?? FONT_OPTIONS[0].family;
+   226→}
+   227→
+   228→/* ------------------------------------------------------------------ */
+   229→/* Style presets — one click, full look                                */
+   230→/* ------------------------------------------------------------------ */
+   231→
+   232→export interface StylePreset {
+   233→  id: string;
+   234→  label: string;
+   235→  settings: Partial<VizSettings>;
+   236→}
+   237→
+   238→export const STYLE_PRESETS: StylePreset[] = [
+   239→  {
+   240→    id: "forge",
+   241→    label: "Forge",
+   242→    settings: {
+   243→      preset: "bars",
+   244→      colorMode: "gradient",
+   245→      color1: "#f97316",
+   246→      color2: "#fde047",
+   247→      bg: "#0b0b0d",
+   248→      glow: 45,
+   249→      barCount: 64,
+   250→      roundedBars: true,
+   251→    },
+   252→  },
+   253→  {
+   254→    id: "neon-rainbow",
+   255→    label: "Neon Rainbow",
+   256→    settings: {
+   257→      preset: "bars",
+   258→      colorMode: "rainbow",
+   259→      bg: "#070510",
+   260→      glow: 80,
+   261→      barCount: 96,
+   262→    },
+   263→  },
+   264→  {
+   265→    id: "mirror-purple",
+   266→    label: "Mirror Violet",
+   267→    settings: {
+   268→      preset: "mirror",
+   269→      colorMode: "gradient",
+   270→      color1: "#a855f7",
+   271→      color2: "#22d3ee",
+   272→      bg: "#0a0612",
+   273→      glow: 60,
+   274→      barCount: 72,
+   275→    },
+   276→  },
+   277→  {
+   278→    id: "sunset",
+   279→    label: "Sunset Wave",
+   280→    settings: {
+   281→      preset: "freq-wave",
+   282→      colorMode: "gradient",
+   283→      color1: "#ff5e3a",
+   284→      color2: "#ffd23f",
+   285→      bg: "#120806",
+   286→      glow: 55,
+   287→      fillWave: true,
+   288→      lineWidth: 5,
+   289→    },
+   290→  },
+   291→  {
+   292→    id: "chrome",
+   293→    label: "Chrome Line",
+   294→    settings: {
+   295→      preset: "wave",
+   296→      colorMode: "solid",
+   297→      color1: "#e8e8ec",
+   298→      bg: "#000000",
+   299→      glow: 35,
+   300→      lineWidth: 3,
+   301→      sensitivity: 1.6,
+   302→    },
+   303→  },
+   304→  {
+   305→    id: "ring-fire",
+   306→    label: "Ring of Fire",
+   307→    settings: {
+   308→      preset: "radial",
+   309→      colorMode: "rainbow",
+   310→      bg: "#0b0603",
+   311→      glow: 70,
+   312→      barCount: 120,
+   313→      rotateSpeed: 0.5,
+   314→    },
+   315→  },
+   316→  {
+   317→    id: "minimal",
+   318→    label: "Minimal Mono",
+   319→    settings: {
+   320→      preset: "bars",
+   321→      colorMode: "solid",
+   322→      color1: "#17171a",
+   323→      bg: "#f4f4f5",
+   324→      glow: 0,
+   325→      barCount: 48,
+   326→      roundedBars: false,
+   327→    },
+   328→  },
+   329→  {
+   330→    id: "deep-ocean",
+   331→    label: "Deep Ocean",
+   332→    settings: {
+   333→      preset: "freq-wave",
+   334→      colorMode: "gradient",
+   335→      color1: "#06b6d4",
+   336→      color2: "#34d399",
+   337→      bg: "#03110f",
+   338→      glow: 65,
+   339→      fillWave: true,
+   340→    },
+   341→  },
+   342→  {
+   343→    id: "ice-mirror",
+   344→    label: "Ice Mirror",
+   345→    settings: {
+   346→      preset: "mirror",
+   347→      colorMode: "gradient",
+   348→      color1: "#e0f2fe",
+   349→      color2: "#38bdf8",
+   350→      bg: "#050a10",
+   351→      glow: 50,
+   352→      barCount: 56,
+   353→    },
+   354→  },
+   355→  {
+   356→    id: "orbit",
+   357→    label: "Orbit",
+   358→    settings: {
+   359→      preset: "radial",
+   360→      colorMode: "gradient",
+   361→      color1: "#f43f5e",
+   362→      color2: "#fb923c",
+   363→      bg: "#0d0508",
+   364→      glow: 60,
+   365→      barCount: 90,
+   366→      rotateSpeed: 0.8,
+   367→    },
+   368→  },
+   369→
+   370→  /* ---------------- new circular styles ---------------------------- */
+   371→
+   372→  {
+   373→    id: "halo",
+   374→    label: "Halo",
+   375→    settings: {
+   376→      preset: "halo",
+   377→      colorMode: "gradient",
+   378→      color1: "#f97316",
+   379→      color2: "#fde047",
+   380→      bg: "#0b0b0d",
+   381→      glow: 60,
+   382→      barCount: 96,
+   383→      lineWidth: 2.5,
+   384→      haloSpread: 0.16,
+   385→      centerSize: 0.3,
+   386→      centerRound: 1,
+   387→      sensitivity: 1.2,
+   388→      rotateSpeed: 0,
+   389→    },
+   390→  },
+   391→  {
+   392→    id: "vinyl",
+   393→    label: "Spinning Vinyl",
+   394→    settings: {
+   395→      preset: "vinyl",
+   396→      colorMode: "gradient",
+   397→      color1: "#fbbf24",
+   398→      color2: "#f97316",
+   399→      bg: "#0c0a08",
+   400→      glow: 45,
+   401→      lineWidth: 2,
+   402→      haloSpread: 0.11,
+   403→      centerSize: 0.24,
+   404→      centerRound: 1,
+   405→      rotateSpeed: 0.3,
+   406→      sensitivity: 1.15,
+   407→    },
+   408→  },
+   409→  {
+   410→    id: "ripple",
+   411→    label: "Bass Ripples",
+   412→    settings: {
+   413→      preset: "ripple",
+   414→      colorMode: "gradient",
+   415→      color1: "#22d3ee",
+   416→      color2: "#a855f7",
+   417→      bg: "#04070e",
+   418→      glow: 65,
+   419→      haloSpread: 0.09,
+   420→      centerSize: 0.3,
+   421→      centerRound: 1,
+   422→      rotateSpeed: 1,
+   423→      sensitivity: 1.3,
+   424→    },
+   425→  },
+   426→];
+   427→
+   428→/** default visualizer anchor per preset (used when vizPos.y < 0 and to
+   429→ *  materialize a position when the user starts dragging) */
+   430→export function defaultVizPos(preset: VizPreset): { x: number; y: number } {
+   431→  switch (preset) {
+   432→    case "mirror":
+   433→    case "freq-wave":
+   434→    case "wave":
+   435→      return { x: 0.5, y: 0.46 };
+   436→    case "radial":
+   437→    case "halo":
+   438→    case "vinyl":
+   439→    case "ripple":
+   440→      return { x: 0.5, y: 0.5 };
+   441→    default:
+   442→      return { x: 0.5, y: 0.9 };
+   443→  }
+   444→}
+   445→
+   446→/* ------------------------------------------------------------------ */
+   447→/* Dimensions                                                          */
+   448→/* ------------------------------------------------------------------ */
+   449→
+   450→const FORMAT_RATIOS: Record<VizFormat, [number, number]> = {
+   451→  "16:9": [1920, 1080],
+   452→  "9:16": [1080, 1920],
+   453→  "1:1": [1080, 1080],
+   454→  "4:5": [1080, 1350],
+   455→};
+   456→
+   457→export function videoDims(s: VizSettings): { w: number; h: number } {
+   458→  const [w, h] = FORMAT_RATIOS[s.format];
+   459→  return s.res720
+   460→    ? { w: Math.round((w * 2) / 3), h: Math.round((h * 2) / 3) }
+   461→    : { w, h };
+   462→}
+   463→
+   464→/* ------------------------------------------------------------------ */
+   465→/* Color helpers                                                       */
+   466→/* ------------------------------------------------------------------ */
+   467→
+   468→function hexToRgb(hex: string): [number, number, number] {
+   469→  const m = hex.replace("#", "");
+   470→  const full =
+   471→    m.length === 3
+   472→      ? m
+   473→          .split("")
+   474→          .map((c) => c + c)
+   475→          .join("")
+   476→      : m;
+   477→  const n = parseInt(full, 16);
+   478→  if (Number.isNaN(n)) return [255, 255, 255];
+   479→  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+   480→}
+   481→
+   482→export function rgbToHex(r: number, g: number, b: number): string {
+   483→  const c = (v: number) =>
+   484→    Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+   485→  return `#${c(r)}${c(g)}${c(b)}`;
+   486→}
+   487→
+   488→function luminance(hex: string): number {
+   489→  const [r, g, b] = hexToRgb(hex);
+   490→  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+   491→}
+   492→
+   493→export function contrastOn(hex: string): string {
+   494→  return luminance(hex) > 0.55 ? "#17171a" : "#f4f4f5";
+   495→}
+   496→
+   497→function rgba(hex: string, a: number): string {
+   498→  const [r, g, b] = hexToRgb(hex);
+   499→  return `rgba(${r},${g},${b},${a})`;
+   500→}
+   501→
+   502→function mixHex(a: string, b: string, u: number): string {
+   503→  const A = hexToRgb(a);
+   504→  const B = hexToRgb(b);
+   505→  return rgbToHex(
+   506→    A[0] + (B[0] - A[0]) * u,
+   507→    A[1] + (B[1] - A[1]) * u,
+   508→    A[2] + (B[2] - A[2]) * u
+   509→  );
+   510→}
+   511→
+   512→/** color for element i of n — solid, position gradient or animated rainbow */
+   513→function elementColor(s: VizSettings, i: number, n: number, t: number): string {
+   514→  if (s.colorMode === "rainbow") {
+   515→    return `hsl(${(((i / n) * 320 + t * 40) % 360 + 360) % 360} 85% 60%)`;
+   516→  }
+   517→  if (s.colorMode === "gradient") {
+   518→    const u = n <= 1 ? 0 : i / (n - 1);
+   519→    return mixHex(s.color1, s.color2, u);
+   520→  }
+   521→  return s.color1;
+   522→}
+   523→
+   524→/* ------------------------------------------------------------------ */
+   525→/* Frequency sampling (log-spaced bands)                               */
+   526→/* ------------------------------------------------------------------ */
+   527→
+   528→const F_MIN = 30;
+   529→const F_MAX = 16000;
+   530→
+   531→function bandValue(
+   532→  freq: Uint8Array,
+   533→  sampleRate: number,
+   534→  i: number,
+   535→  n: number
+   536→): number {
+   537→  const binHz = sampleRate / 2 / freq.length;
+   538→  const f0 = F_MIN * Math.pow(F_MAX / F_MIN, i / n);
+   539→  const f1 = F_MIN * Math.pow(F_MAX / F_MIN, (i + 1) / n);
+   540→  let b0 = Math.floor(f0 / binHz);
+   541→  let b1 = Math.ceil(f1 / binHz);
+   542→  if (b1 <= b0) b1 = b0 + 1;
+   543→  b0 = Math.max(0, Math.min(freq.length - 1, b0));
+   544→  b1 = Math.max(0, Math.min(freq.length, b1));
+   545→  let m = 0;
+   546→  for (let b = b0; b < b1; b++) if (freq[b] > m) m = freq[b];
+   547→  return m / 255;
+   548→}
+   549→
+   550→/* ------------------------------------------------------------------ */
+   551→/* The renderer                                                        */
+   552→/* ------------------------------------------------------------------ */
+   553→
+   554→/** an expanding ripple ring (bass ripples style) */
+   555→export interface VizRing {
+   556→  /** spawn time, seconds on the render clock */
+   557→  t0: number;
+   558→  /** bass energy at spawn, 0..1 */
+   559→  strong: number;
+   560→}
+   561→
+   562→/** per-canvas mutable state (bass smoothing, particles, ripple rings) —
+   563→ *  the caller owns one instance per canvas (preview + one fresh per
+   564→ *  export) */
+   565→export interface VizRenderState {
+   566→  /** smoothed bass energy 0..1 */
+   567→  bass: number;
+   568→  /** bass on the previous frame — attack detection for ripples */
+   569→  bassPrev: number;
+   570→  /** last ripple spawn time */
+   571→  lastSpawn: number;
+   572→  /** particle data, 4 floats each: x, y, upward speed px/s, phase */
+   573→  parts: Float32Array;
+   574→  partCount: number;
+   575→  /** live ripple rings */
+   576→  rings: VizRing[];
+   577→  /* ---- live bass readout hysteresis ---- */
+   578→  /** last valid displayed frequency, Hz (0 = none yet) */
+   579→  freqHz: number;
+   580→  /** displayed bass level 0..1 (follows the analysis envelope) */
+   581→  freqLevel: number;
+   582→  /** render clock of the last valid frame — fades the readout after gaps */
+   583→  freqLastT: number;
+   584→}
+   585→
+   586→export function makeVizRenderState(): VizRenderState {
+   587→  return {
+   588→    bass: 0,
+   589→    bassPrev: 0,
+   590→    lastSpawn: -10,
+   591→    parts: new Float32Array(0),
+   592→    partCount: 0,
+   593→    rings: [],
+   594→    freqHz: 0,
+   595→    freqLevel: 0,
+   596→    freqLastT: -10,
+   597→  };
+   598→}
+   599→
+   600→export interface RenderInput {
+   601→  ctx: CanvasRenderingContext2D;
+   602→  w: number;
+   603→  h: number;
+   604→  /** getByteFrequencyData output */
+   605→  freq: Uint8Array;
+   606→  /** getByteTimeDomainData output */
+   607→  time: Uint8Array;
+   608→  sampleRate: number;
+   609→  settings: VizSettings;
+   610→  /** seconds since render start — drives rotation / rainbow animation */
+   611→  t: number;
+   612→  /** 0..1 position in the track */
+   613→  progress: number;
+   614→  /** seconds since last frame (bass release, particles, ripples) */
+   615→  dt: number;
+   616→  /** decoded background image, if the settings reference one */
+   617→  bgImg?: HTMLImageElement | null;
+   618→  /** decoded center artwork (radial / halo / vinyl / ripple + "use-center" bg) */
+   619→  centerImg?: HTMLImageElement | null;
+   620→  /** per-canvas mutable state; created on first call if missing */
+   621→  state?: VizRenderState;
+   622→  /** absolute playback time in seconds — drives the bass readout lookup */
+   623→  timeSec?: number;
+   624→  /** pre-analyzed bassline of the loaded track (see lib/visualizer/bass-live) */
+   625→  bass?: BassLiveTrack | null;
+   626→}
+   627→
+   628→/** smoothed 20–150 Hz energy: instant attack, ~0.7 s release so the
+   629→ *  background "breathes" with the bass instead of flickering */
+   630→function updateBass(inp: RenderInput, st: VizRenderState): number {
+   631→  const { freq, sampleRate, dt } = inp;
+   632→  if (freq.length < 8) return st.bass * 0.95;
+   633→  const binHz = sampleRate / 2 / freq.length;
+   634→  const b0 = Math.max(1, Math.floor(20 / binHz));
+   635→  const b1 = Math.min(freq.length - 1, Math.ceil(150 / binHz));
+   636→  let sum = 0;
+   637→  for (let b = b0; b <= b1; b++) sum += freq[b];
+   638→  const inst = Math.min(1, (sum / (b1 - b0 + 1) / 255) * 1.7);
+   639→  if (inst >= st.bass) st.bass = inst;
+   640→  else st.bass = Math.max(inst, st.bass - dt * 1.35);
+   641→  return st.bass;
+   642→}
+   643→
+   644→/** draw an image covering the canvas (aspect-preserving) with a gaussian
+   645→ *  blur; oversized by the blur radius so edges never show */
+   646→function drawCoverBlurred(
+   647→  ctx: CanvasRenderingContext2D,
+   648→  img: HTMLImageElement,
+   649→  w: number,
+   650→  h: number,
+   651→  blurPx: number
+   652→): void {
+   653→  const m = blurPx * 2.5;
+   654→  const scale = Math.max((w + 2 * m) / img.width, (h + 2 * m) / img.height);
+   655→  const dw = img.width * scale;
+   656→  const dh = img.height * scale;
+   657→  const dx = (w - dw) / 2;
+   658→  const dy = (h - dh) / 2;
+   659→  if (blurPx > 0.4) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
+   660→  ctx.drawImage(img, dx, dy, dw, dh);
+   661→  ctx.filter = "none";
+   662→}
+   663→
+   664→/** rounded-rect center artwork (or a subtle placeholder when no image) */
+   665→function drawCenterArt(
+   666→  inp: RenderInput,
+   667→  cx: number,
+   668→  cy: number,
+   669→  size: number,
+   670→  round: number
+   671→): void {
+   672→  const { ctx, settings: s } = inp;
+   673→  const half = size / 2;
+   674→  const x = cx - half;
+   675→  const y = cy - half;
+   676→  const r = (Math.min(1, Math.max(0, round)) * size) / 2;
+   677→
+   678→  ctx.save();
+   679→  ctx.shadowColor = "rgba(0,0,0,0.5)";
+   680→  ctx.shadowBlur = size * 0.12;
+   681→  ctx.shadowOffsetY = size * 0.05;
+   682→  roundRectPath(ctx, x, y, size, size, r);
+   683→  ctx.fillStyle = "#101014";
+   684→  ctx.fill();
+   685→  ctx.restore();
+   686→
+   687→  if (inp.centerImg) {
+   688→    ctx.save();
+   689→    roundRectPath(ctx, x, y, size, size, r);
+   690→    ctx.clip();
+   691→    const img = inp.centerImg;
+   692→    const scale = Math.max(size / img.width, size / img.height);
+   693→    const dw = img.width * scale;
+   694→    const dh = img.height * scale;
+   695→    ctx.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+   696→    ctx.restore();
+   697→  } else {
+   698→    // placeholder: three soft bars (the SubForge glyph)
+   699→    const bc = rgba(contrastOn(s.bg), 0.85);
+   700→    const bw = size * 0.09;
+   701→    for (let k = -1; k <= 1; k++) {
+   702→      const bh = size * (k === 0 ? 0.34 : 0.2);
+   703→      roundRectPath(
+   704→        ctx,
+   705→        cx + k * size * 0.19 - bw / 2,
+   706→        cy - bh / 2,
+   707→        bw,
+   708→        bh,
+   709→        bw / 2
+   710→      );
+   711→      ctx.fillStyle = bc;
+   712→      ctx.fill();
+   713→    }
+   714→  }
+   715→}
+   716→
+   717→export function drawFrame(inp: RenderInput): void {
+   718→  const { ctx, w, h, settings: s, t } = inp;
+   719→  if (!inp.state) inp.state = makeVizRenderState();
+   720→  const st = inp.state;
+   721→
+   722→  ctx.save();
+   723→
+   724→  const bass = updateBass(inp, st);
+   725→  const scaleRef = h / 1080; // sizes are tuned at 1080p
+   726→
+   727→  /* ---- background ---- */
+   728→  ctx.fillStyle = s.bg;
+   729→  ctx.fillRect(0, 0, w, h);
+   730→
+   731→  const bgImg =
+   732→    s.bgImage === "use-center"
+   733→      ? inp.centerImg ?? null
+   734→      : s.bgImage
+   735→        ? inp.bgImg ?? null
+   736→        : null;
+   737→  if (bgImg && bgImg.width > 0) {
+   738→    const blur = s.bgBlur + s.bgBass * bass * 26;
+   739→    drawCoverBlurred(ctx, bgImg, w, h, blur);
+   740→  }
+   741→
+   742→  const dark = Math.min(0.92, s.bgDark + s.bgBass * bass * 0.45);
+   743→  if (dark > 0.002) {
+   744→    ctx.fillStyle = `rgba(0,0,0,${dark.toFixed(3)})`;
+   745→    ctx.fillRect(0, 0, w, h);
+   746→  }
+   747→
+   748→  if (s.vignette > 0.02) {
+   749→    const g = ctx.createRadialGradient(
+   750→      w / 2,
+   751→      h / 2,
+   752→      Math.min(w, h) * 0.35,
+   753→      w / 2,
+   754→      h / 2,
+   755→      Math.max(w, h) * 0.72
+   756→    );
+   757→    g.addColorStop(0, "rgba(0,0,0,0)");
+   758→    g.addColorStop(1, `rgba(0,0,0,${s.vignette.toFixed(3)})`);
+   759→    ctx.fillStyle = g;
+   760→    ctx.fillRect(0, 0, w, h);
+   761→  }
+   762→
+   763→  /* ---- visualizer ---- */
+   764→  const glowPx = (s.glow / 100) * h * 0.05;
+   765→  const anchor =
+   766→    s.vizPos.y >= 0
+   767→      ? { x: s.vizPos.x * w, y: s.vizPos.y * h }
+   768→      : (() => {
+   769→          const d = defaultVizPos(s.preset);
+   770→          return { x: d.x * w, y: d.y * h };
+   771→        })();
+   772→
+   773→  switch (s.preset) {
+   774→    case "bars":
+   775→      drawBars(inp, false, glowPx, scaleRef, anchor);
+   776→      break;
+   777→    case "mirror":
+   778→      drawBars(inp, true, glowPx, scaleRef, anchor);
+   779→      break;
+   780→    case "radial":
+   781→      drawRadial(inp, glowPx, scaleRef, anchor);
+   782→      break;
+   783→    case "freq-wave":
+   784→      drawFreqWave(inp, glowPx, scaleRef, anchor);
+   785→      break;
+   786→    case "wave":
+   787→      drawWave(inp, glowPx, scaleRef, anchor);
+   788→      break;
+   789→    case "halo":
+   790→      drawHalo(inp, glowPx, scaleRef, anchor);
+   791→      break;
+   792→    case "vinyl":
+   793→      drawVinyl(inp, glowPx, scaleRef, anchor, bass);
+   794→      break;
+   795→    case "ripple":
+   796→      drawRipple(inp, st, glowPx, scaleRef, anchor, bass);
+   797→      break;
+   798→  }
+   799→
+   800→  /* ---- particles ---- */
+   801→  if (s.particles > 0) drawParticles(inp, st, scaleRef);
+   802→
+   803→  /* ---- text ---- */
+   804→  drawTextBlock(inp);
+   805→
+   806→  /* ---- live bass frequency readout ---- */
+   807→  if (s.showFreq) drawFreqReadout(inp, st);
+   808→
+   809→  /* ---- progress bar ---- */
+   810→  if (s.showProgress) {
+   811→    const barH = Math.max(3, h * 0.006);
+   812→    ctx.fillStyle = "rgba(255,255,255,0.16)";
+   813→    ctx.fillRect(0, h - barH, w, barH);
+   814→    ctx.fillStyle = s.colorMode === "solid" ? s.color1 : s.color2;
+   815→    ctx.fillRect(0, h - barH, Math.max(0, Math.min(1, inp.progress)) * w, barH);
+   816→  }
+   817→
+   818→  ctx.restore();
+   819→}
+   820→
+   821→/* ---------------------------- bars / mirror ----------------------- */
+   822→
+   823→function drawBars(
+   824→  inp: RenderInput,
+   825→  mirror: boolean,
+   826→  glowPx: number,
+   827→  scaleRef: number,
+   828→  anchor: { x: number; y: number }
+   829→): void {
+   830→  const { ctx, w, h, freq, sampleRate, settings: s, t } = inp;
+   831→  const n = Math.max(8, Math.min(256, Math.round(s.barCount)));
+   832→  const padX = w * 0.04;
+   833→  const hasTitle =
+   834→    (s.showTitle && s.titleText.trim().length > 0) ||
+   835→    (s.showArtist && s.artistText.trim().length > 0);
+   836→
+   837→  const autoBase = h - h * (hasTitle ? 0.08 : 0.04);
+   838→  // explicit vizPos (drag/chips) overrides the classic bottom-anchored look
+   839→  const cy = s.vizPos.y >= 0 ? Math.min(anchor.y, h * 0.97) : autoBase;
+   840→
+   841→  const availH = mirror ? h * 0.42 : Math.max(h * 0.2, cy - h * 0.08);
+   842→  const maxHalf = availH;
+   843→
+   844→  const slot = (w - padX * 2) / n;
+   845→  const bw = Math.max(1, slot * (1 - s.barGap));
+   846→  const r = s.roundedBars ? Math.min(bw / 2, 12 * scaleRef) : 0;
+   847→
+   848→  for (let i = 0; i < n; i++) {
+   849→    const v = Math.min(1, bandValue(freq, sampleRate, i, n) * s.sensitivity);
+   850→    const barH = Math.max(v * maxHalf, v > 0.02 ? 2 : 0);
+   851→    if (barH <= 0) continue;
+   852→    const x = padX + i * slot + (slot - bw) / 2;
+   853→    const color = elementColor(s, i, n, t);
+   854→
+   855→    ctx.shadowBlur = glowPx > 0.5 ? glowPx : 0;
+   856→    if (glowPx > 0.5) ctx.shadowColor = color;
+   857→    ctx.fillStyle = color;
+   858→
+   859→    if (mirror) {
+   860→      roundRectPath(ctx, x, cy - barH, bw, barH * 2, r);
+   861→      ctx.fill();
+   862→    } else {
+   863→      roundRectPath(ctx, x, cy - barH, bw, barH, r);
+   864→      ctx.fill();
+   865→    }
+   866→  }
+   867→  ctx.shadowBlur = 0;
+   868→}
+   869→
+   870→function roundRectPath(
+   871→  ctx: CanvasRenderingContext2D,
+   872→  x: number,
+   873→  y: number,
+   874→  w: number,
+   875→  h: number,
+   876→  r: number
+   877→): void {
+   878→  if (w <= 0 || h <= 0) return;
+   879→  if (r <= 0) {
+   880→    ctx.beginPath();
+   881→    ctx.rect(x, y, w, h);
+   882→    return;
+   883→  }
+   884→  const rr = Math.min(r, w / 2, h / 2);
+   885→  ctx.beginPath();
+   886→  if (typeof ctx.roundRect === "function") {
+   887→    ctx.roundRect(x, y, w, h, rr);
+   888→  } else {
+   889→    ctx.moveTo(x + rr, y);
+   890→    ctx.arcTo(x + w, y, x + w, y + h, rr);
+   891→    ctx.arcTo(x + w, y + h, x, y + h, rr);
+   892→    ctx.arcTo(x, y + h, x, y, rr);
+   893→    ctx.arcTo(x, y, x + w, y, rr);
+   894→    ctx.closePath();
+   895→  }
+   896→}
+   897→
+   898→/* ---------------------------- radial ------------------------------ */
+   899→
+   900→function drawRadial(
+   901→  inp: RenderInput,
+   902→  glowPx: number,
+   903→  scaleRef: number,
+   904→  anchor: { x: number; y: number }
+   905→): void {
+   906→  const { ctx, w, h, freq, sampleRate, settings: s, t } = inp;
+   907→  const n = Math.max(16, Math.min(240, Math.round(s.barCount)));
+   908→  const cx = anchor.x;
+   909→  const cy = anchor.y;
+   910→  const m = Math.min(w, h);
+   911→  // center artwork (optional) sits inside the ring of bars
+   912→  const artSize = inp.centerImg ? Math.max(24, s.centerSize * m) : 0;
+   913→  const r0 = Math.max(m * 0.17, artSize ? (artSize / 2) * 1.18 : 0);
+   914→  const maxLen = m * 0.26;
+   915→  const bw = ((Math.PI * 2 * r0) / n) * (1 - s.barGap);
+   916→  const rotation = t * s.rotateSpeed;
+   917→
+   918→  if (artSize > 0) drawCenterArt(inp, cx, cy, artSize, s.centerRound);
+   919→
+   920→  for (let i = 0; i < n; i++) {
+   921→    const v = Math.min(1, bandValue(freq, sampleRate, i, n) * s.sensitivity);
+   922→    if (v <= 0.005) continue;
+   923→
+   924→    const ang = (i / n) * Math.PI * 2 + rotation;
+   925→    const len = Math.max(2, v * maxLen);
+   926→    const color = elementColor(s, i, n, t);
+   927→
+   928→    ctx.save();
+   929→    ctx.translate(cx, cy);
+   930→    ctx.rotate(ang);
+   931→    ctx.shadowBlur = glowPx > 0.5 ? glowPx : 0;
+   932→    if (glowPx > 0.5) ctx.shadowColor = color;
+   933→    ctx.fillStyle = color;
+   934→    if (s.roundedBars) {
+   935→      roundRectPath(ctx, -bw / 2, r0, bw, len, bw / 2);
+   936→      ctx.fill();
+   937→    } else {
+   938→      ctx.fillRect(-bw / 2, r0, bw, len);
+   939→    }
+   940→    ctx.restore();
+   941→  }
+   942→
+   943→  // center ring
+   944→  const ringColor = s.colorMode === "solid" ? s.color1 : s.color2;
+   945→  ctx.shadowBlur = glowPx > 0.5 ? glowPx * 0.7 : 0;
+   946→  if (glowPx > 0.5) ctx.shadowColor = ringColor;
+   947→  ctx.strokeStyle = rgba(ringColor, 0.7);
+   948→  ctx.lineWidth = Math.max(1, 6 * scaleRef);
+   949→  ctx.beginPath();
+   950→  ctx.arc(cx, cy, r0 * 0.92, 0, Math.PI * 2);
+   951→  ctx.stroke();
+   952→  ctx.shadowBlur = 0;
+   953→}
+   954→
+   955→/* ------------------------- frequency wave ------------------------- */
+   956→
+   957→function drawFreqWave(
+   958→  inp: RenderInput,
+   959→  glowPx: number,
+   960→  scaleRef: number,
+   961→  anchor: { x: number; y: number }
+   962→): void {
+   963→  const { ctx, w, h, freq, sampleRate, settings: s } = inp;
+   964→  const n = 128;
+   965→  const cy = anchor.y;
+   966→  const maxHalf = h * 0.24;
+   967→  const padX = w * 0.08;
+   968→
+   969→  const xs = new Float32Array(n);
+   970→  const vs = new Float32Array(n);
+   971→  for (let i = 0; i < n; i++) {
+   972→    xs[i] = padX + (i / (n - 1)) * (w - padX * 2);
+   973→    vs[i] = Math.min(1, bandValue(freq, sampleRate, i, n) * s.sensitivity);
+   974→  }
+   975→
+   976→  // symmetric filled shape
+   977→  ctx.beginPath();
+   978→  ctx.moveTo(xs[0], cy);
+   979→  for (let i = 0; i < n; i++) ctx.lineTo(xs[i], cy - vs[i] * maxHalf);
+   980→  for (let i = n - 1; i >= 0; i--) ctx.lineTo(xs[i], cy + vs[i] * maxHalf);
+   981→  ctx.closePath();
+   982→
+   983→  if (s.fillWave) {
+   984→    const g = ctx.createLinearGradient(0, cy - maxHalf, 0, cy + maxHalf);
+   985→    g.addColorStop(0, rgba(s.color2, 0.42));
+   986→    g.addColorStop(0.5, rgba(s.color1, 0.2));
+   987→    g.addColorStop(1, rgba(s.color2, 0.42));
+   988→    ctx.fillStyle = g;
+   989→    ctx.shadowBlur = glowPx > 0.5 ? glowPx * 0.5 : 0;
+   990→    if (glowPx > 0.5) ctx.shadowColor = s.color2;
+   991→    ctx.fill();
+   992→    ctx.shadowBlur = 0;
+   993→  }
+   994→
+   995→  const stroke = makeHorizontalStroke(ctx, s, xs[0], xs[n - 1]);
+   996→  ctx.strokeStyle = stroke;
+   997→  ctx.lineWidth = Math.max(1, s.lineWidth * scaleRef * 2);
+   998→  ctx.lineJoin = "round";
+   999→  ctx.lineCap = "round";
+  1000→  ctx.shadowBlur = glowPx > 0.5 ? glowPx : 0;
+  1001→  if (glowPx > 0.5) ctx.shadowColor = s.colorMode === "solid" ? s.color1 : s.color2;
+  1002→
+  1003→  // top + bottom curves
+  1004→  for (const dir of [-1, 1] as const) {
+  1005→    ctx.beginPath();
+  1006→    ctx.moveTo(xs[0], cy + dir * vs[0] * maxHalf);
+  1007→    for (let i = 1; i < n; i++) ctx.lineTo(xs[i], cy + dir * vs[i] * maxHalf);
+  1008→    ctx.stroke();
+  1009→  }
+  1010→  ctx.shadowBlur = 0;
+  1011→}
+  1012→
+  1013→/* ------------------------- oscilloscope wave ---------------------- */
+  1014→
+  1015→function drawWave(
+  1016→  inp: RenderInput,
+  1017→  glowPx: number,
+  1018→  scaleRef: number,
+  1019→  anchor: { x: number; y: number }
+  1020→): void {
+  1021→  const { ctx, w, h, time, settings: s } = inp;
+  1022→  const cy = anchor.y;
+  1023→  const amp = h * 0.26;
+  1024→  const padX = w * 0.03;
+  1025→  const N = time.length;
+  1026→
+  1027→  const steps = Math.min(N, 1024);
+  1028→  ctx.beginPath();
+  1029→  for (let i = 0; i < steps; i++) {
+  1030→    const idx = Math.floor((i / (steps - 1)) * (N - 1));
+  1031→    const x = padX + (i / (steps - 1)) * (w - padX * 2);
+  1032→    const y = cy + ((time[idx] - 128) / 128) * amp * Math.min(2, s.sensitivity);
+  1033→    if (i === 0) ctx.moveTo(x, y);
+  1034→    else ctx.lineTo(x, y);
+  1035→  }
+  1036→
+  1037→  ctx.strokeStyle = makeHorizontalStroke(ctx, s, padX, w - padX);
+  1038→  ctx.lineWidth = Math.max(1, s.lineWidth * scaleRef * 2);
+  1039→  ctx.lineJoin = "round";
+  1040→  ctx.lineCap = "round";
+  1041→  ctx.shadowBlur = glowPx > 0.5 ? glowPx : 0;
+  1042→  if (glowPx > 0.5) ctx.shadowColor = s.colorMode === "solid" ? s.color1 : s.color2;
+  1043→  ctx.stroke();
+  1044→  ctx.shadowBlur = 0;
+  1045→}
+  1046→
+  1047→/* ---------------------- smooth circular spectrum ------------------ */
+  1048→
+  1049→/** sample the spectrum around a circle: index 0 = top (bass), half way =
+  1050→ *  bottom (highs), mirrored so both sides show mids — the "ball" mapping
+  1051→ *  where the top of the circle is low bass and the bottom is treble */
+  1052→function circularBands(
+  1053→  freq: Uint8Array,
+  1054→  sampleRate: number,
+  1055→  n: number
+  1056→): Float32Array {
+  1057→  const half = Math.max(8, Math.floor(n / 2));
+  1058→  const raw = new Float32Array(half);
+  1059→  for (let i = 0; i < half; i++) {
+  1060→    raw[i] = bandValue(freq, sampleRate, i, half);
+  1061→  }
+  1062→  // gaussian-ish 5-tap smoothing so the ring flows instead of spiking
+  1063→  const sm = new Float32Array(half);
+  1064→  const K = [1, 4, 6, 4, 1];
+  1065→  for (let i = 0; i < half; i++) {
+  1066→    let acc = 0;
+  1067→    for (let k = -2; k <= 2; k++) {
+  1068→      const j = Math.max(0, Math.min(half - 1, i + k));
+  1069→      acc += raw[j] * K[k + 2];
+  1070→    }
+  1071→    sm[i] = acc / 16;
+  1072→  }
+  1073→  const out = new Float32Array(n);
+  1074→  const halfN = n / 2;
+  1075→  for (let i = 0; i < n; i++) {
+  1076→    const u = i <= halfN ? i / halfN : (n - i) / halfN;
+  1077→    out[i] = sm[Math.min(half - 1, Math.round(u * (half - 1)))];
+  1078→  }
+  1079→  // second pass around the circle (wraps the seam at the top)
+  1080→  let soft = out;
+  1081→  for (let pass = 0; pass < 2; pass++) {
+  1082→    const next = new Float32Array(n);
+  1083→    for (let i = 0; i < n; i++) {
+  1084→      next[i] =
+  1085→        (soft[(i - 1 + n) % n] + soft[i] * 2 + soft[(i + 1) % n]) / 4;
+  1086→    }
+  1087→    soft = next;
+  1088→  }
+  1089→  return soft;
+  1090→}
+  1091→
+  1092→/** smooth closed curve through points (quadratic through midpoints) */
+  1093→function smoothClosedPath(
+  1094→  ctx: CanvasRenderingContext2D,
+  1095→  pts: { x: number; y: number }[]
+  1096→): void {
+  1097→  const n = pts.length;
+  1098→  if (n < 3) return;
+  1099→  const mid = (a: { x: number; y: number }, b: { x: number; y: number }) => ({
+  1100→    x: (a.x + b.x) / 2,
+  1101→    y: (a.y + b.y) / 2,
+  1102→  });
+  1103→  const start = mid(pts[n - 1], pts[0]);
+  1104→  ctx.moveTo(start.x, start.y);
+  1105→  for (let i = 0; i < n; i++) {
+  1106→    const p = pts[i];
+  1107→    const next = mid(p, pts[(i + 1) % n]);
+  1108→    ctx.quadraticCurveTo(p.x, p.y, next.x, next.y);
+  1109→  }
+  1110→}
+  1111→
+  1112→/**
+  1113→ * The reacting ring shared by the halo / vinyl / ripple styles: a smooth
+  1114→ * band whose thickness follows the spectrum around the circle (bass at
+  1115→ * the top, highs at the bottom), filled with the configured colors and
+  1116→ * stroked along its outer edge.
+  1117→ */
+  1118→function drawHaloBand(
+  1119→  inp: RenderInput,
+  1120→  cx: number,
+  1121→  cy: number,
+  1122→  r0: number,
+  1123→  band: number,
+  1124→  glowPx: number,
+  1125→  scaleRef: number,
+  1126→  rotation: number,
+  1127→  edgeWidth: number
+  1128→): void {
+  1129→  const { ctx, freq, sampleRate, settings: s, t } = inp;
+  1130→  const n = Math.max(24, Math.min(160, Math.round(s.barCount)));
+  1131→  const vals = circularBands(freq, sampleRate, n);
+  1132→
+  1133→  const outer: { x: number; y: number }[] = [];
+  1134→  const innerStart = { x: 0, y: 0 };
+  1135→  for (let i = 0; i < n; i++) {
+  1136→    const v = Math.min(1, vals[i] * s.sensitivity);
+  1137→    // soften spikes + keep a visible base ring even in silence, so it
+  1138→    // always reads as a ring that swells — never a collapsing blob
+  1139→    const e = Math.pow(v, 0.88);
+  1140→    const th = (i / n) * Math.PI * 2 - Math.PI / 2 + rotation; // start at top
+  1141→    const r = r0 + band * (0.16 + 0.84 * e);
+  1142→    outer.push({ x: cx + Math.cos(th) * r, y: cy + Math.sin(th) * r });
+  1143→    if (i === 0) {
+  1144→      innerStart.x = cx + Math.cos(th) * r0;
+  1145→      innerStart.y = cy + Math.sin(th) * r0;
+  1146→    }
+  1147→  }
+  1148→
+  1149→  /* fill the band: outer curve forward, inner circle backward */
+  1150→  let fill: string | CanvasGradient;
+  1151→  if (s.colorMode === "gradient") {
+  1152→    const g = ctx.createRadialGradient(cx, cy, r0, cx, cy, r0 + band);
+  1153→    g.addColorStop(0, rgba(s.color1, 0.95));
+  1154→    g.addColorStop(1, rgba(s.color2, 0.95));
+  1155→    fill = g;
+  1156→  } else if (s.colorMode === "rainbow") {
+  1157→    const conic = (
+  1158→      ctx as CanvasRenderingContext2D & {
+  1159→        createConicGradient?: (
+  1160→          startAngle: number,
+  1161→          x: number,
+  1162→          y: number
+  1163→        ) => CanvasGradient;
+  1164→      }
+  1165→    ).createConicGradient;
+  1166→    if (typeof conic === "function") {
+  1167→      const g = conic.call(ctx, rotation - Math.PI / 2, cx, cy);
+  1168→      for (let k = 0; k <= 6; k++) {
+  1169→        g.addColorStop(k / 6, `hsl(${(k / 6) * 320 + (t * 40) % 360} 85% 60%)`);
+  1170→      }
+  1171→      fill = g;
+  1172→    } else {
+  1173→      const g = ctx.createLinearGradient(cx - r0 - band, cy, cx + r0 + band, cy);
+  1174→      for (let k = 0; k <= 4; k++) {
+  1175→        g.addColorStop(k / 4, `hsl(${(k / 4) * 320 + (t * 40) % 360} 85% 60%)`);
+  1176→      }
+  1177→      fill = g;
+  1178→    }
+  1179→  } else {
+  1180→    fill = rgba(s.color1, 0.95);
+  1181→  }
+  1182→
+  1183→  ctx.save();
+  1184→  ctx.beginPath();
+  1185→  smoothClosedPath(ctx, outer);
+  1186→  ctx.lineTo(innerStart.x, innerStart.y);
+  1187→  // travel the inner circle backwards → nonzero winding leaves the
+  1188→  // middle (behind the art) unfilled
+  1189→  const a0 = -Math.PI / 2 + rotation;
+  1190→  ctx.arc(cx, cy, r0, a0, a0 - Math.PI * 2, true);
+  1191→  ctx.closePath();
+  1192→  ctx.fillStyle = fill;
+  1193→  ctx.shadowBlur = glowPx > 0.5 ? glowPx * 0.8 : 0;
+  1194→  if (glowPx > 0.5) ctx.shadowColor = s.colorMode === "solid" ? s.color1 : s.color2;
+  1195→  ctx.fill();
+  1196→  ctx.shadowBlur = 0;
+  1197→
+  1198→  /* outer edge stroke */
+  1199→  if (edgeWidth > 0.05) {
+  1200→    ctx.beginPath();
+  1201→    smoothClosedPath(ctx, outer);
+  1202→    ctx.strokeStyle =
+  1203→      s.colorMode === "solid" ? s.color1 : mixHex(s.color1, s.color2, 0.65);
+  1204→    ctx.lineWidth = Math.max(1, edgeWidth * scaleRef * 2);
+  1205→    ctx.lineJoin = "round";
+  1206→    ctx.shadowBlur = glowPx > 0.5 ? glowPx : 0;
+  1207→    if (glowPx > 0.5) ctx.shadowColor = s.color2;
+  1208→    ctx.stroke();
+  1209→    ctx.shadowBlur = 0;
+  1210→  }
+  1211→  ctx.restore();
+  1212→}
+  1213→
+  1214→/* ------------------------------ halo ------------------------------ */
+  1215→
+  1216→function drawHalo(
+  1217→  inp: RenderInput,
+  1218→  glowPx: number,
+  1219→  scaleRef: number,
+  1220→  anchor: { x: number; y: number }
+  1221→): void {
+  1222→  const { ctx, w, h, settings: s, t } = inp;
+  1223→  const m = Math.min(w, h);
+  1224→  const cx = anchor.x;
+  1225→  const cy = anchor.y;
+  1226→
+  1227→  const artSize = Math.max(24, s.centerSize * m);
+  1228→  drawCenterArt(inp, cx, cy, artSize, s.centerRound);
+  1229→
+  1230→  const r0 = (artSize / 2) * 1.16 + 6 * scaleRef;
+  1231→  const band = Math.max(6 * scaleRef, m * s.haloSpread);
+  1232→  drawHaloBand(inp, cx, cy, r0, band, glowPx, scaleRef, t * s.rotateSpeed, s.lineWidth);
+  1233→}
+  1234→
+  1235→/* ------------------------------ vinyl ----------------------------- */
+  1236→
+  1237→function drawVinyl(
+  1238→  inp: RenderInput,
+  1239→  glowPx: number,
+  1240→  scaleRef: number,
+  1241→  anchor: { x: number; y: number },
+  1242→  bass: number
+  1243→): void {
+  1244→  const { ctx, w, h, settings: s, t } = inp;
+  1245→  const m = Math.min(w, h);
+  1246→  const cx = anchor.x;
+  1247→  const cy = anchor.y;
+  1248→
+  1249→  const labelSize = Math.max(24, s.centerSize * m); // the spinning image
+  1250→  const discR = (labelSize / 2) * 1.9 + 8 * scaleRef;
+  1251→  const spin = t * s.rotateSpeed;
+  1252→
+  1253→  // reacting ring around the disc
+  1254→  drawHaloBand(
+  1255→    inp,
+  1256→    cx,
+  1257→    cy,
+  1258→    discR * 1.07,
+  1259→    Math.max(6 * scaleRef, m * s.haloSpread),
+  1260→    glowPx,
+  1261→    scaleRef,
+  1262→    spin * 0.4,
+  1263→    s.lineWidth
+  1264→  );
+  1265→
+  1266→  ctx.save();
+  1267→  ctx.translate(cx, cy);
+  1268→  const pulse = 1 + bass * 0.035;
+  1269→  ctx.scale(pulse, pulse);
+  1270→
+  1271→  // disc body
+  1272→  const g = ctx.createRadialGradient(0, 0, discR * 0.2, 0, 0, discR);
+  1273→  g.addColorStop(0, "#17171c");
+  1274→  g.addColorStop(0.75, "#0d0d10");
+  1275→  g.addColorStop(1, "#08080a");
+  1276→  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  1277→  ctx.shadowBlur = discR * 0.14;
+  1278→  ctx.fillStyle = g;
+  1279→  ctx.beginPath();
+  1280→  ctx.arc(0, 0, discR, 0, Math.PI * 2);
+  1281→  ctx.fill();
+  1282→  ctx.shadowBlur = 0;
+  1283→
+  1284→  // grooves
+  1285→  for (let k = 0; k < 5; k++) {
+  1286→    const gr = discR * (0.62 + k * 0.075);
+  1287→    ctx.strokeStyle = `rgba(255,255,255,${(0.05 + k * 0.014).toFixed(3)})`;
+  1288→    ctx.lineWidth = Math.max(1, (2.4 - k * 0.3) * scaleRef);
+  1289→    ctx.beginPath();
+  1290→    ctx.arc(0, 0, gr, 0, Math.PI * 2);
+  1291→    ctx.stroke();
+  1292→  }
+  1293→
+  1294→  // fixed sheen — light catching the grooves while the record spins
+  1295→  ctx.strokeStyle = "rgba(255,255,255,0.10)";
+  1296→  ctx.lineWidth = Math.max(2, 7 * scaleRef);
+  1297→  ctx.beginPath();
+  1298→  ctx.arc(0, 0, discR * 0.82, -Math.PI * 0.78, -Math.PI * 0.42);
+  1299→  ctx.stroke();
+  1300→
+  1301→  // spinning label (your image, cover-cropped into a circle)
+  1302→  ctx.save();
+  1303→  ctx.rotate(spin);
+  1304→  ctx.beginPath();
+  1305→  ctx.arc(0, 0, labelSize / 2, 0, Math.PI * 2);
+  1306→  ctx.clip();
+  1307→  if (inp.centerImg) {
+  1308→    const img = inp.centerImg;
+  1309→    const scale = Math.max(labelSize / img.width, labelSize / img.height);
+  1310→    const dw = img.width * scale;
+  1311→    const dh = img.height * scale;
+  1312→    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+  1313→  } else {
+  1314→    // placeholder glyph so it's obvious where the image goes
+  1315→    const bc = rgba(contrastOn(s.bg), 0.9);
+  1316→    const bw = labelSize * 0.11;
+  1317→    for (let k = -1; k <= 1; k++) {
+  1318→      const bh = labelSize * (k === 0 ? 0.42 : 0.26);
+  1319→      roundRectPath(ctx, k * labelSize * 0.24 - bw / 2, -bh / 2, bw, bh, bw / 2);
+  1320→      ctx.fillStyle = bc;
+  1321→      ctx.fill();
+  1322→    }
+  1323→  }
+  1324→  ctx.restore();
+  1325→
+  1326→  // label ring + spindle
+  1327→  ctx.strokeStyle = rgba(s.colorMode === "solid" ? s.color1 : s.color2, 0.4);
+  1328→  ctx.lineWidth = Math.max(1, 3 * scaleRef);
+  1329→  ctx.beginPath();
+  1330→  ctx.arc(0, 0, labelSize / 2 + Math.max(1.5, 3 * scaleRef), 0, Math.PI * 2);
+  1331→  ctx.stroke();
+  1332→  ctx.fillStyle = "#1c1c21";
+  1333→  ctx.beginPath();
+  1334→  ctx.arc(0, 0, Math.max(3, 6 * scaleRef), 0, Math.PI * 2);
+  1335→  ctx.fill();
+  1336→  ctx.fillStyle = "#050507";
+  1337→  ctx.beginPath();
+  1338→  ctx.arc(0, 0, Math.max(1.5, 2.5 * scaleRef), 0, Math.PI * 2);
+  1339→  ctx.fill();
+  1340→
+  1341→  ctx.restore();
+  1342→}
+  1343→
+  1344→/* ----------------------------- ripple ----------------------------- */
+  1345→
+  1346→/** ripple lifetime, seconds */
+  1347→const RING_LIFE = 1.7;
+  1348→
+  1349→function drawRipple(
+  1350→  inp: RenderInput,
+  1351→  st: VizRenderState,
+  1352→  glowPx: number,
+  1353→  scaleRef: number,
+  1354→  anchor: { x: number; y: number },
+  1355→  bass: number
+  1356→): void {
+  1357→  const { ctx, w, h, settings: s, t } = inp;
+  1358→  const m = Math.min(w, h);
+  1359→  const cx = anchor.x;
+  1360→  const cy = anchor.y;
+  1361→
+  1362→  const artSize = Math.max(24, s.centerSize * m);
+  1363→  drawCenterArt(inp, cx, cy, artSize, s.centerRound);
+  1364→  const r0 = (artSize / 2) * 1.14 + 6 * scaleRef;
+  1365→
+  1366→  /* spawn a ring on every bass attack */
+  1367→  if (
+  1368→    bass > 0.3 &&
+  1369→    bass > st.bassPrev + 0.04 &&
+  1370→    t - st.lastSpawn > 0.16
+  1371→  ) {
+  1372→    st.rings.push({ t0: t, strong: bass });
+  1373→    st.lastSpawn = t;
+  1374→    if (st.rings.length > 12) st.rings.shift();
+  1375→  }
+  1376→  st.bassPrev = bass;
+  1377→  st.rings = st.rings.filter((r) => t - r.t0 < RING_LIFE);
+  1378→
+  1379→  /* thin reacting halo hugging the art */
+  1380→  drawHaloBand(
+  1381→    inp,
+  1382→    cx,
+  1383→    cy,
+  1384→    r0,
+  1385→    Math.max(5 * scaleRef, m * s.haloSpread),
+  1386→    glowPx,
+  1387→    scaleRef,
+  1388→    t * s.rotateSpeed * 0.3,
+  1389→    Math.max(1, s.lineWidth * 0.7)
+  1390→  );
+  1391→
+  1392→  /* expanding rings */
+  1393→  const speed = Math.max(0.15, s.rotateSpeed);
+  1394→  for (const ring of st.rings) {
+  1395→    const p = Math.min(1, (t - ring.t0) / RING_LIFE); // 0..1
+  1396→    const r = r0 + p * m * 0.42 * speed * (0.7 + ring.strong * 0.5);
+  1397→    const alpha = Math.pow(1 - p, 1.6) * (0.3 + ring.strong * 0.55);
+  1398→    if (alpha <= 0.01) continue;
+  1399→
+  1400→    let color: string;
+  1401→    if (s.colorMode === "rainbow") {
+  1402→      color = `hsl(${(p * 300 + t * 40) % 360} 85% 60%)`;
+  1403→    } else if (s.colorMode === "gradient") {
+  1404→      color = mixHex(s.color1, s.color2, p);
+  1405→    } else {
+  1406→      color = s.color1;
+  1407→    }
+  1408→
+  1409→    ctx.strokeStyle = color;
+  1410→    ctx.globalAlpha = alpha;
+  1411→    ctx.lineWidth = Math.max(
+  1412→      2,
+  1413→      (1 - p) * 11 * scaleRef * (0.5 + ring.strong * 0.7)
+  1414→    );
+  1415→    ctx.shadowBlur = glowPx > 0.5 ? glowPx * 0.7 : 0;
+  1416→    if (glowPx > 0.5) ctx.shadowColor = color;
+  1417→    ctx.beginPath();
+  1418→    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  1419→    ctx.stroke();
+  1420→    ctx.shadowBlur = 0;
+  1421→    ctx.globalAlpha = 1;
+  1422→  }
+  1423→}
+  1424→
+  1425→/* -------------------------- particles ----------------------------- */
+  1426→
+  1427→function drawParticles(
+  1428→  inp: RenderInput,
+  1429→  st: VizRenderState,
+  1430→  scaleRef: number
+  1431→): void {
+  1432→  const { ctx, w, h, settings: s, t, dt } = inp;
+  1433→  const count = Math.max(0, Math.min(140, Math.round(s.particles)));
+  1434→  if (count === 0) return;
+  1435→  if (st.partCount !== count) {
+  1436→    st.parts = new Float32Array(count * 4);
+  1437→    for (let i = 0; i < count; i++) {
+  1438→      st.parts[i * 4] = Math.random() * w;
+  1439→      st.parts[i * 4 + 1] = Math.random() * h;
+  1440→      st.parts[i * 4 + 2] = (0.35 + Math.random() * 0.9) * h * 0.03;
+  1441→      st.parts[i * 4 + 3] = Math.random() * Math.PI * 2;
+  1442→    }
+  1443→    st.partCount = count;
+  1444→  }
+  1445→  const speed = s.particleSpeed;
+  1446→  ctx.save();
+  1447→  for (let i = 0; i < count; i++) {
+  1448→    const o = i * 4;
+  1449→    let y = st.parts[o + 1] - st.parts[o + 2] * speed * dt;
+  1450→    if (y < -h * 0.02) {
+  1451→      y = h * 1.02;
+  1452→      st.parts[o] = Math.random() * w;
+  1453→    }
+  1454→    st.parts[o + 1] = y;
+  1455→    const x = st.parts[o] + Math.sin(t * 0.8 + st.parts[o + 3]) * 8 * scaleRef;
+  1456→    const tw = 0.5 + 0.5 * Math.sin(t * 2.2 + st.parts[o + 3] * 3);
+  1457→    const alpha = 0.22 + 0.55 * tw;
+  1458→    const r = (1 + ((st.parts[o + 3] * 7) % 1) * 2.1) * Math.max(1, scaleRef);
+  1459→    ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+  1460→    ctx.beginPath();
+  1461→    ctx.arc(x, y, r, 0, Math.PI * 2);
+  1462→    ctx.fill();
+  1463→  }
+  1464→  ctx.restore();
+  1465→}
+  1466→
+  1467→/* ----------------------------- text ------------------------------- */
+  1468→
+  1469→function drawTextBlock(inp: RenderInput): void {
+  1470→  const { ctx, w, h, settings: s } = inp;
+  1471→  const rawTitle = s.showTitle ? s.titleText.trim() : "";
+  1472→  const rawArtist = s.showArtist ? s.artistText.trim() : "";
+  1473→  if (!rawTitle && !rawArtist) return;
+  1474→
+  1475→  const fam = fontFamily(s.font);
+  1476→  const upper = s.textUppercase;
+  1477→  const title = upper ? rawTitle.toUpperCase() : rawTitle;
+  1478→  const artist = upper ? rawArtist.toUpperCase() : rawArtist;
+  1479→
+  1480→  const titleSize = Math.max(10, h * 0.045 * s.titleScale);
+  1481→  const artistSize = Math.max(8, h * 0.028 * s.artistScale);
+  1482→  const gap = Math.max(4, titleSize * 0.34);
+  1483→
+  1484→  const titleFont = `800 ${titleSize}px ${fam}`;
+  1485→  const artistFont = `700 ${artistSize}px ${fam}`;
+  1486→
+  1487→  // measure the block so auto-positioning can bottom-align it
+  1488→  ctx.save();
+  1489→  ctx.font = titleFont;
+  1490→  const titleW = title ? ctx.measureText(title).width : 0;
+  1491→  ctx.font = artistFont;
+  1492→  const artistW = artist ? ctx.measureText(artist).width : 0;
+  1493→  const blockH =
+  1494→    (artist ? artistSize : 0) + (artist && title ? gap : 0) + (title ? titleSize : 0);
+  1495→  ctx.restore();
+  1496→
+  1497→  const bottomPad = s.showProgress ? h * 0.045 : h * 0.03;
+  1498→  const autoTop = h - bottomPad - blockH;
+  1499→  const topY = s.textPos.y >= 0 ? s.textPos.y * h : autoTop;
+  1500→  const ax = s.textPos.x * w;
+  1501→
+  1502→  ctx.save();
+  1503→  ctx.textAlign =
+  1504→    s.align === "left" ? "left" : s.align === "right" ? "right" : "center";
+  1505→  ctx.textBaseline = "top";
+  1506→  // letter-spacing (Chromium 99+, ignored elsewhere)
+  1507→  try {
+  1508→    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+  1509→      `${Math.max(0.5, h * 0.0035).toFixed(2)}px`;
+  1510→  } catch {
+  1511→    /* not supported — fine */
+  1512→  }
+  1513→  ctx.shadowColor = "rgba(0,0,0,0.5)";
+  1514→  ctx.shadowBlur = Math.max(2, h * 0.008);
+  1515→  ctx.fillStyle = s.textColor;
+  1516→
+  1517→  let y = topY;
+  1518→  if (artist) {
+  1519→    ctx.font = artistFont;
+  1520→    ctx.fillText(artist, ax, y, w * 0.92);
+  1521→    y += artistSize + gap;
+  1522→  }
+  1523→  if (title) {
+  1524→    ctx.font = titleFont;
+  1525→    ctx.fillText(title, ax, y, w * 0.92);
+  1526→  }
+  1527→  ctx.restore();
+  1528→  void titleW;
+  1529→  void artistW;
+  1530→}
+  1531→
+  1532→/* ------------------------- shared stroke -------------------------- */
+  1533→
+  1534→/* ------------------------- live bass readout ---------------------- */
+  1535→
+  1536→/**
+  1537→ * The live bass-frequency overlay: the exact note the track's bass is
+  1538→ * playing, drawn anywhere on the frame in any of four looks. Values come
+  1539→ * from the pre-analyzed bassline (see bass-live.ts) — not a live FFT —
+  1540→ * so the number is as accurate as the Rebasser's own detection, immune
+  1541→ * to vocals, and identical between preview and export.
+  1542→ */
+  1543→function drawFreqReadout(inp: RenderInput, st: VizRenderState): void {
+  1544→  const { ctx, w, h, settings: s, t } = inp;
+  1545→  const bass = inp.bass ?? null;
+  1546→  const scaleRef = h / 1080;
+  1547→
+  1548→  /* ---- resolve the frequency at the current playback time ---- */
+  1549→  let hz = 0;
+  1550→  let level = 0;
+  1551→  let valid = false;
+  1552→  if (bass && inp.timeSec !== undefined && bass.frames > 0) {
+  1553→    // clamp negative times to frame 0 (same as the Rebasser readout) so
+  1554→    // the very start of the track still shows the first note
+  1555→    const fpos = Math.max(
+  1556→      0,
+  1557→      (inp.timeSec - bass.centerOffsetSec) / Math.max(1e-4, bass.hopSec)
+  1558→    );
+  1559→    {
+  1560→      const i0 = Math.max(0, Math.min(bass.frames - 1, Math.floor(fpos)));
+  1561→      const i1 = Math.max(0, Math.min(bass.frames - 1, i0 + 1));
+  1562→      const fr = Math.max(0, Math.min(1, fpos - i0));
+  1563→      const f0v = bass.f0[i0];
+  1564→      const f1v = bass.f0[i1];
+  1565→      const hzAt =
+  1566→        f0v > 0 && f1v > 0 ? f0v + (f1v - f0v) * fr : f0v > 0 ? f0v : f1v;
+  1567→      if (hzAt > 0) {
+  1568→        const db =
+  1569→          bass.envDb[i0] +
+  1570→          (bass.envDb[Math.min(bass.envDb.length - 1, i1)] -
+  1571→            bass.envDb[i0]) *
+  1572→            fr;
+  1573→        level = Math.max(
+  1574→          0,
+  1575→          Math.min(1, (db - bass.envMaxDb + 42) / 42)
+  1576→        );
+  1577→        hz = hzAt;
+  1578→        valid = true;
+  1579→      }
+  1580→    }
+  1581→  }
+  1582→
+  1583→  /* hysteresis: hold the last note across short dropout frames so the
+  1584→   * number doesn't blink, but track level every frame */
+  1585→  if (valid) {
+  1586→    st.freqHz = hz;
+  1587→    st.freqLastT = t;
+  1588→  } else {
+  1589→    hz = st.freqHz;
+  1590→  }
+  1591→  // level eases toward the target so the readout breathes with the music
+  1592→  st.freqLevel += (level - st.freqLevel) * 0.35;
+  1593→  // after 1.2 s of no bass at all, let the value fade out
+  1594→  const stale = t - st.freqLastT > 1.2;
+  1595→  const active = hz > 0 && !stale;
+  1596→
+  1597→  /* ---- compose the strings ---- */
+  1598→  const numText = active
+  1599→    ? hz.toFixed(s.freqDecimals)
+  1600→    : bass
+  1601→      ? "— — —"
+  1602→      : "· · ·";
+  1603→  const note = active ? noteNameFromHz(hz) : null;
+  1604→
+  1605→  const label = s.freqLabel.trim();
+  1606→  const base = Math.max(12, h * 0.042 * s.freqScale);
+  1607→  const fam = fontFamily(s.freqFont);
+  1608→  const numFont = `800 ${base}px ${fam}`;
+  1609→  const unitSize = Math.max(8, base * 0.5);
+  1610→  const noteSize = Math.max(8, base * 0.44);
+  1611→  const labelSize = Math.max(7, base * 0.3);
+  1612→
+  1613→  /* ---- measure ---- */
+  1614→  ctx.save();
+  1615→  ctx.font = numFont;
+  1616→  const numW = ctx.measureText(numText).width;
+  1617→  ctx.font = `700 ${unitSize}px ${fam}`;
+  1618→  const unitW = ctx.measureText("Hz").width;
+  1619→  let noteW = 0;
+  1620→  if (s.freqShowNote && note) {
+  1621→    ctx.font = `700 ${noteSize}px ${fam}`;
+  1622→    noteW = ctx.measureText(note.note).width + base * 0.32;
+  1623→  }
+  1624→  ctx.font = `700 ${labelSize}px ${fam}`;
+  1625→  const labelW = label ? ctx.measureText(label.toUpperCase()).width : 0;
+  1626→
+  1627→  const gapUnit = base * 0.16;
+  1628→  const lineH = base * 1.04;
+  1629→  const labelH = label ? labelSize * 1.9 : 0;
+  1630→  const blockW =
+  1631→    Math.max(numW + gapUnit + unitW + noteW, labelW) + base * 0.5;
+  1632→  const blockH = labelH + lineH + (s.freqStyle === "bar" ? base * 0.42 : 0);
+  1633→  const cx = Math.max(blockW / 2, Math.min(w - blockW / 2, s.freqPos.x * w));
+  1634→  const cy = Math.max(blockH / 2, Math.min(h - blockH / 2, s.freqPos.y * h));
+  1635→  ctx.restore();
+  1636→
+  1637→  /* subtle pulse while the bass actually sounds */
+  1638→  const pulse = 1 + 0.045 * st.freqLevel;
+  1639→
+  1640→  ctx.save();
+  1641→  ctx.translate(cx, cy);
+  1642→  ctx.scale(pulse, pulse);
+  1643→  ctx.textBaseline = "alphabetic";
+  1644→
+  1645→  /* box / bar backdrop */
+  1646→  if (s.freqStyle === "box" || s.freqStyle === "bar") {
+  1647→    const padX = base * 0.42;
+  1648→    const padY = base * 0.3;
+  1649→    ctx.save();
+  1650→    roundRectPath(
+  1651→      ctx,
+  1652→      -blockW / 2 - padX * 0.2,
+  1653→      -blockH / 2 - padY * 0.2,
+  1654→      blockW + padX * 0.4,
+  1655→      blockH + padY * 0.4,
+  1656→      base * 0.22
+  1657→    );
+  1658→    ctx.fillStyle = "rgba(0,0,0,0.42)";
+  1659→    ctx.strokeStyle = rgba(s.freqColor, 0.28);
+  1660→    ctx.lineWidth = Math.max(1, 1.6 * scaleRef);
+  1661→    ctx.fill();
+  1662→    ctx.stroke();
+  1663→    ctx.restore();
+  1664→  }
+  1665→
+  1666→  const glow = s.freqStyle === "glow" || s.freqStyle === "bar";
+  1667→  if (glow) {
+  1668→    ctx.shadowColor = rgba(s.freqColor, 0.85);
+  1669→    ctx.shadowBlur = base * 0.55 * (0.5 + 0.5 * st.freqLevel);
+  1670→  } else {
+  1671→    ctx.shadowColor = "rgba(0,0,0,0.5)";
+  1672→    ctx.shadowBlur = Math.max(2, h * 0.006);
+  1673→  }
+  1674→  ctx.fillStyle = s.freqColor;
+  1675→
+  1676→  /* optional label line */
+  1677→  let y = blockH / 2 - lineH * 0.86;
+  1678→  if (label) {
+  1679→    ctx.font = `700 ${labelSize}px ${fam}`;
+  1680→    ctx.globalAlpha = 0.75;
+  1681→    try {
+  1682→      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+  1683→        `${(labelSize * 0.28).toFixed(2)}px`;
+  1684→    } catch {
+  1685→      /* not supported — fine */
+  1686→    }
+  1687→    ctx.textAlign = "center";
+  1688→    ctx.fillText(label.toUpperCase(), 0, y);
+  1689→    try {
+  1690→      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+  1691→        "0px";
+  1692→    } catch {
+  1693→      /* not supported — fine */
+  1694→    }
+  1695→    ctx.globalAlpha = 1;
+  1696→    y += labelH;
+  1697→  }
+  1698→
+  1699→  /* number + Hz + note on one baseline */
+  1700→  const totalW = numW + gapUnit + unitW + noteW;
+  1701→  let x = -totalW / 2;
+  1702→  ctx.textAlign = "left";
+  1703→  ctx.font = numFont;
+  1704→  ctx.fillText(numText, x, y);
+  1705→  x += numW + gapUnit;
+  1706→  ctx.font = `700 ${unitSize}px ${fam}`;
+  1707→  ctx.globalAlpha = 0.8;
+  1708→  ctx.fillText("Hz", x, y);
+  1709→  ctx.globalAlpha = 1;
+  1710→  if (s.freqShowNote && note) {
+  1711→    x += unitW + base * 0.32;
+  1712→    ctx.font = `700 ${noteSize}px ${fam}`;
+  1713→    ctx.globalAlpha = 0.92;
+  1714→    ctx.fillText(note.note, x, y);
+  1715→    ctx.globalAlpha = 1;
+  1716→  }
+  1717→  ctx.shadowBlur = 0;
+  1718→
+  1719→  /* level bar */
+  1720→  if (s.freqStyle === "bar") {
+  1721→    const barW = blockW * 0.92;
+  1722→    const barH = Math.max(3, base * 0.09);
+  1723→    const barY = blockH / 2 - barH - base * 0.08;
+  1724→    ctx.fillStyle = rgba(s.freqColor, 0.18);
+  1725→    roundRectPath(ctx, -barW / 2, barY, barW, barH, barH / 2);
+  1726→    ctx.fill();
+  1727→    ctx.fillStyle = s.freqColor;
+  1728→    if (st.freqLevel > 0.01) {
+  1729→      roundRectPath(
+  1730→        ctx,
+  1731→        -barW / 2,
+  1732→        barY,
+  1733→        Math.max(barH, barW * st.freqLevel),
+  1734→        barH,
+  1735→        barH / 2
+  1736→      );
+  1737→      ctx.fill();
+  1738→    }
+  1739→  }
+  1740→
+  1741→  ctx.restore();
+  1742→}
+  1743→
+  1744→/* ------------------------- shared stroke (orig) ------------------- */
+  1745→
+  1746→function makeHorizontalStroke(
+  1747→  ctx: CanvasRenderingContext2D,
+  1748→  s: VizSettings,
+  1749→  x0: number,
+  1750→  x1: number
+  1751→): string | CanvasGradient {
+  1752→  if (s.colorMode === "gradient") {
+  1753→    const g = ctx.createLinearGradient(x0, 0, x1, 0);
+  1754→    g.addColorStop(0, s.color1);
+  1755→    g.addColorStop(1, s.color2);
+  1756→    return g;
+  1757→  }
+  1758→  return s.colorMode === "rainbow" ? s.color2 : s.color1;
+  1759→}
+  1760→
