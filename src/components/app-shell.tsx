@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import { useTheme } from "next-themes";
 import { AudioWaveform, Sun, Moon, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { FeedbackButton } from "@/components/feedback-button";
 import { CATEGORIES, TOOLS } from "@/lib/tools";
 import { toolHref } from "@/components/hash-router";
 
@@ -44,9 +45,10 @@ function SiteHeader() {
           <span className="text-lg font-bold tracking-tight">SubForge</span>
         </a>
         <nav className="ml-auto flex items-center gap-1 sm:gap-2" aria-label="Main">
-          <Button variant="ghost" size="sm" asChild className="hidden sm:inline-flex">
+          <Button variant="ghost" size="sm" asChild className="hidden font-medium sm:inline-flex">
             <a href="#/">All tools</a>
           </Button>
+          <FeedbackButton />
           <ThemeToggle />
           <Button
             size="sm"

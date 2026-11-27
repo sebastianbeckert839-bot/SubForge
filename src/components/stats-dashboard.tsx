@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
+  Bug,
   Calendar,
   CalendarDays,
   Eye,
   Flame,
+  Lightbulb,
   TrendingDown,
   TrendingUp,
   Wrench,
@@ -14,6 +16,7 @@ import {
   Activity,
   Crown,
   Info,
+  MessageSquarePlus,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,9 +28,21 @@ interface DayCount {
   count: number;
 }
 
+interface FeedbackItem {
+  kind: string;
+  message: string;
+  page: string | null;
+  createdAt: string;
+}
+
 interface StatsPayload {
   totalToolUses: number;
   tools: Record<string, number>;
+  feedback: {
+    total: number;
+    bugs: number;
+    items: FeedbackItem[];
+  };
   views: {
     total: number;
     today: number;
@@ -328,6 +343,61 @@ export function StatsDashboard() {
           ) : (
             <p className="py-10 text-center text-sm text-muted-foreground">
               No tool usage recorded yet.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* feedback & bug reports */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+            <MessageSquarePlus className="size-4 text-primary" />
+            Feedback &amp; bug reports
+            {data && data.feedback.total > 0 ? (
+              <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-primary">
+                  {data.feedback.total - data.feedback.bugs} feedback
+                </span>
+                <span className="rounded-full bg-orange-600/10 px-2 py-0.5 text-orange-600 dark:text-orange-400">
+                  {data.feedback.bugs} bug{data.feedback.bugs === 1 ? "" : "s"}
+                </span>
+              </span>
+            ) : null}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {data && data.feedback.items.length > 0 ? (
+            <ul className="max-h-96 space-y-3 overflow-y-auto pr-1">
+              {data.feedback.items.map((f, i) => (
+                <li
+                  key={`${f.createdAt}-${i}`}
+                  className="rounded-lg border bg-muted/30 p-3.5"
+                >
+                  <div className="flex items-center gap-2">
+                    {f.kind === "bug" ? (
+                      <Bug className="size-3.5 shrink-0 text-orange-600 dark:text-orange-400" />
+                    ) : (
+                      <Lightbulb className="size-3.5 shrink-0 text-primary" />
+                    )}
+                    <span className="text-xs font-semibold">
+                      {f.kind === "bug" ? "Bug report" : "Feedback"}
+                    </span>
+                    <span className="ml-auto text-[11px] text-muted-foreground/70">
+                      {f.page ? `${f.page} · ` : ""}
+                      {new Date(f.createdAt).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 whitespace-pre-wrap break-words text-sm">
+                    {f.message}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              No reports yet — they land here when people use the Feedback
+              button in the header.
             </p>
           )}
         </CardContent>

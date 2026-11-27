@@ -10,9 +10,21 @@ interface DayCount {
   count: number;
 }
 
+interface FeedbackItem {
+  kind: string;
+  message: string;
+  page: string | null;
+  createdAt: string;
+}
+
 interface StatsPayload {
   totalToolUses: number;
   tools: Record<string, number>;
+  feedback: {
+    total: number;
+    bugs: number;
+    items: FeedbackItem[];
+  };
   views: {
     total: number;
     today: number;
@@ -50,6 +62,30 @@ export async function GET(): Promise<NextResponse> {
     const toolDayRows = await db.toolUsageDay.findMany({
       select: { day: true, tool: true, count: true },
     });
+
+    /* ---------- feedback & bug reports (fail-soft on its own: a fresh
+     * database may not have the table yet) ---------- */
+    let feedbackTotal = 0;
+    let feedbackBugs = 0;
+    const feedbackItems: FeedbackItem[] = [];
+    try {
+      const fbRows = await db.feedback.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      });
+      feedbackTotal = fbRows.length;
+      feedbackBugs = fbRows.filter((r) => r.kind === "bug").length;
+      for (const r of fbRows) {
+        feedbackItems.push({
+          kind: r.kind,
+          message: r.message,
+          page: r.page,
+          createdAt: r.createdAt.toISOString(),
+        });
+      }
+    } catch {
+      // table missing or DB unavailable — keep the rest of the stats intact
+    }
 
     const tools: Record<string, number> = {};
     let totalToolUses = 0;
@@ -113,6 +149,7 @@ export async function GET(): Promise<NextResponse> {
     const payload: StatsPayload = {
       totalToolUses,
       tools,
+      feedback: { total: feedbackTotal, bugs: feedbackBugs, items: feedbackItems },
       views: {
         total,
         today: byDay.get(today) ?? 0,
@@ -134,6 +171,7 @@ export async function GET(): Promise<NextResponse> {
     const empty: StatsPayload = {
       totalToolUses: 0,
       tools: {},
+      feedback: { total: 0, bugs: 0, items: [] },
       views: {
         total: 0,
         today: 0,

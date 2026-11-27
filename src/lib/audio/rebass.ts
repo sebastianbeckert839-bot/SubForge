@@ -40,8 +40,10 @@
  */
 
 import {
+  applyBiquadInPlace,
   copyChannels,
   dbToGain,
+  designBiquad,
   filterChannels,
   gainToDb,
   limitChannels,
@@ -54,6 +56,14 @@ import {
 import { analyzeBass, type BassAnalysis } from "./pitch";
 
 export type RebassFollow = "slow" | "natural" | "fast";
+/**
+ * "steady" (default): short upper-register excursions are absorbed and
+ * notes that would map above the band fold back down into it — the sub
+ * stays locked in the pocket instead of swinging up and down with every
+ * upper-bass move. "raw": every note is followed exactly, floor-clamped
+ * only.
+ */
+export type RebassStability = "raw" | "steady";
 
 export interface RebassOptions {
   /** target band, e.g. 29–34 Hz */
@@ -71,6 +81,16 @@ export interface RebassOptions {
   /** sub level relative to the original bass level, dB */
   subLevelDb: number;
   follow: RebassFollow;
+  /** swing suppression + band lock (see RebassStability) */
+  stability: RebassStability;
+  /**
+   * Beat punch: transient boost in dB applied on detected drum/bass
+   * onsets so the beat cuts through the sub instead of being buried
+   * under it (0 = off). Detected on the ORIGINAL mix — the output's low
+   * band is ducked, which would weaken every onset before we could see
+   * it.
+   */
+  beatPunchDb: number;
 }
 
 export interface RebassInfo {
@@ -90,6 +110,8 @@ export interface RebassInfo {
   lowConfidence: boolean;
   /** number of distinct bass notes mapped into the sub */
   noteCount: number;
+  /** beat onsets the beat-punch boost fired on (0 when punch is off) */
+  punchOnsets: number;
   /** per-frame sub frequency + level, so players can show the exact
    * frequency the synthesized sub is playing at any moment */
   subTrack: SubFrequencyTrack;
@@ -249,7 +271,9 @@ export function mapBasslineNotes(
   /** resolved removal cutoff in Hz — originals near/above it survive */
   cutoffHz: number,
   /** removal filter steepness in dB/oct — decides how far below the cutoff a note is still audible */
-  removeSlopeDb: number
+  removeSlopeDb: number,
+  /** "steady" absorbs short excursions + folds upper notes into the band */
+  stability: RebassStability = "steady"
 ): BasslineMap {
   const frames = analysis.frames;
   const fc = Math.sqrt(low * high);
@@ -357,6 +381,49 @@ export function mapBasslineNotes(
   while (kLine < 5 && surviving.has(medNote - 12 * kLine)) kLine++;
   kStar = kLine;
 
+  /* Steady-mode swing suppression. Basslines that roam their upper
+   * register (and detectors that flicker octaves on tricky material)
+   * produce SHORT runs that yank the sub up and down — the "upper bass
+   * swings" wobble, made worse by the note-confirmation delay landing
+   * each late swing. Runs shorter than ~110 ms are absorbed into their
+   * nearest STABLE run (long enough to be a real held note), so the sub
+   * just holds its note through the excursion. Only runs that HAVE a
+   * stable neighbour are absorbed — a genuinely fast melodic line where
+   * every run is short keeps its movement (that's real music, not a
+   * swing). */
+  if (stability === "steady") {
+    const minLen = Math.max(3, Math.ceil(0.11 / analysis.hopSec));
+    const stable = runs.map((r) => r.len >= minLen);
+    if (stable.some(Boolean)) {
+      let best = -1;
+      let bestLen = -1;
+      for (let j = 0; j < runs.length; j++) {
+        if (stable[j] && runs[j].len > bestLen) {
+          best = j;
+          bestLen = runs[j].len;
+        }
+      }
+      for (let i = 0; i < runs.length; i++) {
+        if (stable[i]) continue;
+        // nearest stable run (search outward from i; tie → the longer run)
+        let pick = -1;
+        let pickD = Infinity;
+        for (let j = 0; j < runs.length; j++) {
+          if (!stable[j]) continue;
+          const d = Math.abs(j - i);
+          if (d < pickD || (d === pickD && runs[j].len > runs[pick].len)) {
+            pick = j;
+            pickD = d;
+          }
+        }
+        if (pick < 0) pick = best;
+        if (pick >= 0 && runs[pick].note !== runs[i].note) {
+          runs[i] = { ...runs[i], note: runs[pick].note };
+        }
+      }
+    }
+  }
+
   const targets = new Float32Array(frames);
   let minHz = Infinity;
   let maxHz = 0;
@@ -369,13 +436,25 @@ export function mapBasslineNotes(
    * median window — on busy basslines that median never flipped, so
    * the sub sat on ONE pitch for the whole song while the band's other
    * notes never got played, and when it did flip it landed up to a
-   * second late. Following every note fixes both.) */
+   * second late. Following every note fixes both.)
+   *
+   * Steady mode additionally folds upper excursions back DOWN into the
+   * band (octave division, then floor clamp): a 29–34 Hz setting keeps
+   * playing 29–34 Hz no matter how high the bassline climbs, instead
+   * of leaping up to 60–80 Hz and swinging back — the fold is applied
+   * per NOTE, constant across the run, so there is no per-frame
+   * zigzag, and octave-related notes collapse onto the same sub pitch
+   * (the classic locked-in rebass pocket). */
   {
     let lastNote: number | null = null;
     for (const r of runs) {
       const runNote = r.len >= 2 ? r.note : lastNote;
       if (runNote !== null) {
-        const hz = Math.max(low, noteToHz(runNote - 12 * kStar));
+        let hz = Math.max(low, noteToHz(runNote - 12 * kStar));
+        if (stability === "steady") {
+          while (hz > high) hz *= 0.5;
+          hz = Math.max(low, hz);
+        }
         for (let f = r.start; f < r.end; f++) targets[f] = hz;
         if (r.len >= 2) {
           lastNote = r.note;
@@ -454,7 +533,8 @@ export async function processRebass(
     low,
     high,
     cutoffHz,
-    opts.removeSlope
+    opts.removeSlope,
+    opts.stability
   );
 
   // per-frame amplitude target (0..1), normalized so p95 of active = 1.
@@ -649,6 +729,74 @@ export async function processRebass(
     }
   }
 
+  /* ---------------- 5b. beat punch ---------------- */
+  // Onset-driven transient boost: kicks and drum attacks are what the
+  // rebassed mix loses first — the removal high-pass shaves the kick's
+  // body and the sidechain duck pulls its level down whenever the sub
+  // sounds. Onsets are detected on the ORIGINAL mix (band-passed
+  // 30–320 Hz: kick fundamentals + bass attacks, but not hats/vocals)
+  // by comparing a fast envelope (~2 ms attack) against a slow average
+  // (~200 ms): a drum hit spikes the ratio, silence and steady notes
+  // don't. The output then gets a few dB boost with a ~4 ms attack and
+  // ~110 ms release per onset, so beats punch THROUGH the sub instead
+  // of sitting under it. A 70 ms refractory keeps dense rolls from
+  // retriggering every few ms.
+  let punchOnsets = 0;
+  if (opts.beatPunchDb >= 0.25) {
+    const src = mixdown(chs);
+    const hpP = designBiquad({ type: "highpass", freq: 30 }, fs);
+    applyBiquadInPlace(src, hpP);
+    const lpP = designBiquad({ type: "lowpass", freq: 320 }, fs);
+    applyBiquadInPlace(src, lpP);
+    applyBiquadInPlace(src, lpP);
+
+    const atkF = Math.exp(-1 / (fs * 0.002)); // fast env attack ~2 ms
+    const relF = Math.exp(-1 / (fs * 0.06)); // fast env release ~60 ms
+    const atkS = Math.exp(-1 / (fs * 0.2)); // slow average ~200 ms
+    const atkB = Math.exp(-1 / (fs * 0.004)); // boost attack ~4 ms
+    const relB = Math.exp(-1 / (fs * 0.11)); // boost release ~110 ms
+
+    const boostMax = dbToGain(opts.beatPunchDb);
+    const refractory = Math.max(1, Math.round(fs * 0.07));
+    const hold = Math.max(1, Math.round(fs * 0.03));
+    const floor = 1e-4;
+
+    let fast = 0;
+    let slow = 0;
+    let boost = 1;
+    let lastOnset = -refractory;
+    const curve = new Float32Array(N);
+    for (let n = 0; n < N; n++) {
+      const a = Math.abs(src[n]);
+      fast =
+        a > fast
+          ? atkF * fast + (1 - atkF) * a
+          : relF * fast + (1 - relF) * a;
+      slow = atkS * slow + (1 - atkS) * a;
+      if (
+        fast > slow * 1.6 &&
+        fast > floor &&
+        n - lastOnset >= refractory
+      ) {
+        lastOnset = n;
+        punchOnsets++;
+      }
+      // hold the boost briefly past the onset, then let it ride while
+      // the transient energy is still above the slow average
+      const target =
+        fast > slow * 1.35 || n - lastOnset < hold ? boostMax : 1;
+      boost =
+        target > boost
+          ? atkB * boost + (1 - atkB) * target
+          : relB * boost + (1 - relB) * target;
+      curve[n] = boost;
+    }
+    for (let c = 0; c < out.length; c++) {
+      const ch = out[c];
+      for (let n = 0; n < N; n++) ch[n] *= curve[n];
+    }
+  }
+
   /* ---------------- 5. limiter ---------------- */
   // long release + long lookahead: the gain change per sub cycle stays
   // tiny, so the low end never trembles even when the limiter is working
@@ -682,6 +830,7 @@ export async function processRebass(
     limiter,
     lowConfidence: cache.lowConfidence,
     noteCount,
+    punchOnsets,
     subTrack,
   };
   if (onProgress) await onProgress(1);
@@ -701,6 +850,8 @@ export function rebassDefaults(): RebassOptions {
     removeSlope: 48,
     subLevelDb: 10,
     follow: "fast",
+    stability: "steady",
+    beatPunchDb: 4.5,
   };
 }
 

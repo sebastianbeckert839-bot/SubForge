@@ -57,3 +57,12 @@ model PageView {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+model Feedback {
+  id        String   @id @default(cuid())
+  kind      String // "feedback" | "bug"
+  message   String
+  page      String? // hash route the report was made from (context)
+  userAgent String?
+  createdAt DateTime @default(now())
+}

@@ -33,6 +33,7 @@ import {
   type RebassInfo,
   type RebassOptions,
   type RebassFollow,
+  type RebassStability,
 } from "@/lib/audio/rebass";
 import { formatDb, formatHz } from "@/lib/audio/engine";
 
@@ -62,6 +63,8 @@ export default function RebasserTool() {
   const [slope, setSlope] = useState<12 | 24 | 36 | 48>(48);
   const [subLevel, setSubLevel] = useState(10);
   const [follow, setFollow] = useState<RebassFollow>("fast");
+  const [stability, setStability] = useState<RebassStability>("steady");
+  const [beatPunch, setBeatPunch] = useState(4.5);
   const [activePreset, setActivePreset] = useState<string | undefined>();
 
   const info = proc.result?.info;
@@ -109,8 +112,10 @@ export default function RebasserTool() {
       removeSlope: slope,
       subLevelDb: subLevel,
       follow,
+      stability,
+      beatPunchDb: beatPunch,
     };
-  }, [range, autoRemove, manualRemoveBelow, slope, subLevel, follow]);
+  }, [range, autoRemove, manualRemoveBelow, slope, subLevel, follow, stability, beatPunch]);
 
   const apply = useCallback(
     (opts: RebassOptions) => {
@@ -274,6 +279,16 @@ export default function RebasserTool() {
               format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`}
               hint="Relative to the original bass loudness — raw pressure"
             />
+            <SliderRow
+              label="Beat punch"
+              value={beatPunch}
+              min={0}
+              max={9}
+              step={0.5}
+              onChange={(v) => setBeatPunch(Math.round(v * 2) / 2)}
+              format={(v) => (v < 0.25 ? "Off" : `+${v.toFixed(1)} dB`)}
+              hint="Beats pop out over the sub — try 0 if you want it flat"
+            />
             <LiveStatus
               running={proc.isRunning}
               progress={proc.progress}
@@ -305,6 +320,21 @@ export default function RebasserTool() {
                 { value: "fast", label: "Fast — tight and punchy" },
               ]}
               onChange={(v) => setFollow(v)}
+            />
+            <SelectRow
+              label="Sub stability"
+              value={stability}
+              options={[
+                {
+                  value: "steady",
+                  label: "Steady — locked in the band (fixes swings)",
+                },
+                {
+                  value: "raw",
+                  label: "Raw — follows every upper note",
+                },
+              ]}
+              onChange={(v) => setStability(v)}
             />
           </AdvancedCard>
         </div>
@@ -367,6 +397,12 @@ export default function RebasserTool() {
                 label="Sub active"
                 value={`${info.subActivePct.toFixed(0)}% of track`}
               />
+              {info.punchOnsets > 0 ? (
+                <StatRow
+                  label="Beats punched"
+                  value={`${info.punchOnsets} hits`}
+                />
+              ) : null}
               <StatRow label="Sub peak" value={formatDb(info.subPeakDb)} />
               {info.limiter ? (
                 <StatRow
