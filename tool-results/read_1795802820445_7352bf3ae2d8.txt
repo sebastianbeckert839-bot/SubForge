@@ -1,0 +1,708 @@
+     1→     1→/**
+     2→     2→ * The Rebasser — flagship processor.
+     3→     3→ *
+     4→     4→ * Pipeline:
+     5→     5→ *  1. Analyze the track's bassline (pitch track + envelope, see pitch.ts).
+     6→     6→ *     The analysis is cached per file so live-preview re-runs are fast.
+     7→     7→ *  2. Transcribe the bassline to semitone notes and shift the WHOLE line
+     8→     8→ *     by one global octave so its median centers on the user's target
+     9→     9→ *     band. A global shift preserves every interval exactly — the sub
+    10→    10→ *     plays the same melody, note for note, just deeper. Every note is
+    11→    11→ *     followed (floor-clamped so nothing sinks below the band) — one
+    12→    12→ *     raw, loud sub, no modes, no characters, pure sine.
+    13→    13→ *     Frame data is applied at the CENTER of each analysis window (see
+    14→    14→ *     BassAnalysis.centerOffsetSec) plus a note-confirmation delay
+    15→    15→ *     (~1.5 hops): a straddling window can lock onto a new note's attack
+    16→    16→ *     up to ~100 ms before the note truly starts, which made the sub
+    17→    17→ *     switch pitches before the original bass changed. The delay keeps
+    18→    18→ *     the sub on the old note until the new one is actually there.
+    19→    19→ *  3. Remove the original low end with a steep high-pass (cached per
+    20→    20→ *     cutoff/slope). "Auto" clears the entire detected bassline, not just
+    21→    21→ *     the sub band, so the track never plays two bass lines at once.
+    22→    22→ *  4. Synthesize the new sub: a pure sine with constant per-note
+    23→    23→ *     frequency, a short portamento glide between notes, and a
+    24→    24→ *     per-sample attack/release envelope scaled to the sub period. A
+    25→    25→ *     line-level anti-collision
+    26→    26→ *     guard never leaves the sub's core in unison with original notes
+    27→    27→ *     that survive the removal filter — two sines at the same pitch
+    28→    28→ *     drift in and out of phase, the classic "two basses wobbling"
+    29→    29→ *     artefact. The guard shifts the WHOLE line one octave when needed
+    30→    30→ *     (a single consistent move — the old per-note guard made
+    31→    31→ *     individual notes leap octaves and the sub audibly bounced).
+    32→    32→ *     "Survives" is measured slope-aware: an N dB/oct high-pass leaves
+    33→    33→ *     a note below its corner only N·log2(corner/f) dB down, so notes
+    34→    34→ *     several semitones below the cutoff still count as audible when
+    35→    35→ *     the slope is gentle (or the note is close to the corner).
+    36→    36→ *  5. Mix with a sidechain duck — while the sub sounds, the original's
+    37→    37→ *     low band dips a few dB so the two layers never fight — then limit
+    38→    38→ *     with a slow-release limiter whose release is far longer than a sub
+    39→    39→ *     cycle, so it never wobbles the low end.
+    40→    40→ */
+    41→    41→
+    42→    42→import {
+    43→    43→  copyChannels,
+    44→    44→  dbToGain,
+    45→    45→  filterChannels,
+    46→    46→  gainToDb,
+    47→    47→  limitChannels,
+    48→    48→  mixdown,
+    49→    49→  truePeak,
+    50→    50→  type Channels,
+    51→    51→  type LimiterStats,
+    52→    52→  type ProgressFn,
+    53→    53→} from "./dsp";
+    54→    54→import { analyzeBass, type BassAnalysis } from "./pitch";
+    55→    55→
+    56→    56→export type RebassFollow = "slow" | "natural" | "fast";
+    57→    57→
+    58→    58→export interface RebassOptions {
+    59→    59→  /** target band, e.g. 29–34 Hz */
+    60→    60→  rangeLow: number;
+    61→    61→  rangeHigh: number;
+    62→    62→  /**
+    63→    63→   * High-pass the original below this frequency first (removes the
+    64→    64→   * current bass). "auto" resolves inside processRebass to a cutoff that
+    65→    65→   * clears the entire detected bassline — at least the top of the target
+    66→    66→   * band — so the original line and the new sub never play at once.
+    67→    67→   */
+    68→    68→  removeBelowHz: number | "auto";
+    69→    69→  /** high-pass steepness in dB/oct */
+    70→    70→  removeSlope: 12 | 24 | 36 | 48;
+    71→    71→  /** sub level relative to the original bass level, dB */
+    72→    72→  subLevelDb: number;
+    73→    73→  follow: RebassFollow;
+    74→    74→}
+    75→    75→
+    76→    76→export interface RebassInfo {
+    77→    77→  analysis: BassAnalysis;
+    78→    78→  /** resolved removal cutoff in Hz (what "auto" became) */
+    79→    79→  cutoffHz: number;
+    80→    80→  /** actual sub frequency span produced, Hz; [0, 0] when nothing mapped */
+    81→    81→  subRangeHz: [number, number];
+    82→    82→  /** share of samples where the sub is audible */
+    83→    83→  subActivePct: number;
+    84→    84→  /** global octave shift applied to the bassline */
+    85→    85→  octaveShift: number;
+    86→    86→  /** sub output peak in dBFS */
+    87→    87→  subPeakDb: number;
+    88→    88→  limiter: LimiterStats;
+    89→    89→  /** true when almost no bass was detected */
+    90→    90→  lowConfidence: boolean;
+    91→    91→  /** number of distinct bass notes mapped into the sub */
+    92→    92→  noteCount: number;
+    93→    93→  /** per-frame sub frequency + level, so players can show the exact
+    94→    94→   * frequency the synthesized sub is playing at any moment */
+    95→    95→  subTrack: SubFrequencyTrack;
+    96→    96→}
+    97→    97→
+    98→    98→/**
+    99→    99→ * The synthesized sub's frequency over time, one entry per analysis
+   100→   100→ * frame. Consumers map playback time → frame with
+   101→   101→ * `(t − centerOffsetSec − confirmSec) / hopSec` — the exact same mapping
+   102→   102→ * the synthesizer applies, so a readout driven by this track is sample-
+   103→   103→ * accurate to what is actually audible.
+   104→   104→ */
+   105→   105→export interface SubFrequencyTrack {
+   106→   106→  /** mapped sub frequency per frame (Hz); the note the sub is playing */
+   107→   107→  hz: Float32Array;
+   108→   108→  /** sub envelope per frame, 0..1 (0 = sub silent that frame) */
+   109→   109→  level: Float32Array;
+   110→   110→  /** hop duration in seconds */
+   111→   111→  hopSec: number;
+   112→   112→  /** window-center offset in seconds */
+   113→   113→  centerOffsetSec: number;
+   114→   114→  /** note-confirmation delay applied by the synth, seconds */
+   115→   115→  confirmSec: number;
+   116→   116→}
+   117→   117→
+   118→   118→/** glide / attack / release times per follow mode (seconds) */
+   119→   119→const FOLLOW_TIMES: Record<
+   120→   120→  RebassFollow,
+   121→   121→  { glide: number; atk: number; rel: number }
+   122→   122→> = {
+   123→   123→  slow: { glide: 0.045, atk: 0.04, rel: 0.28 },
+   124→   124→  natural: { glide: 0.025, atk: 0.02, rel: 0.15 },
+   125→   125→  fast: { glide: 0.012, atk: 0.01, rel: 0.08 },
+   126→   126→};
+   127→   127→
+   128→   128→/**
+   129→   129→ * sub output peak ceiling (dBFS). Kept just under the limiter ceiling
+   130→   130→ * so the sub dominates the mix without the limiter riding every sub
+   131→   131→ * cycle (which trembles the low end) — raw pressure, clean sine.
+   132→   132→ */
+   133→   133→const SUB_PEAK_CAP_DB = -1.5;
+   134→   134→
+   135→   135→/* ------------------------------------------------------------------ */
+   136→   136→/* Per-file cache (analysis + high-passed dry signal)                   */
+   137→   137→/* ------------------------------------------------------------------ */
+   138→   138→
+   139→   139→interface FileCache {
+   140→   140→  analysis: BassAnalysis;
+   141→   141→  envMax: number;
+   142→   142→  gateDb: number;
+   143→   143→  /** gated mean bass RMS (linear) of the original */
+   144→   144→  bassRms: number;
+   145→   145→  lowConfidence: boolean;
+   146→   146→  /** single-slot cache for the high-passed original */
+   147→   147→  hpKey: string | null;
+   148→   148→  hpChannels: Channels | null;
+   149→   149→}
+   150→   150→
+   151→   151→const fileCache = new WeakMap<Channels, FileCache>();
+   152→   152→
+   153→   153→async function getFileCache(
+   154→   154→  chs: Channels,
+   155→   155→  fs: number,
+   156→   156→  onProgress?: ProgressFn
+   157→   157→): Promise<FileCache> {
+   158→   158→  let c = fileCache.get(chs);
+   159→   159→  if (c) return c;
+   160→   160→
+   161→   161→  const analysis = await analyzeBass(chs, fs, async (f, s) => {
+   162→   162→    if (onProgress) await onProgress(f * 0.5, s ?? "Analyzing bass");
+   163→   163→  });
+   164→   164→
+   165→   165→  const frames = analysis.frames;
+   166→   166→  let validFrames = 0;
+   167→   167→  for (let i = 0; i < frames; i++) {
+   168→   168→    if (analysis.f0[i] > 0 && analysis.conf[i] > 0.22) validFrames++;
+   169→   169→  }
+   170→   170→  const validRatio = frames > 0 ? validFrames / frames : 0;
+   171→   171→  const lowConfidence = validFrames < 24 || validRatio < 0.02;
+   172→   172→
+   173→   173→  let envMax = -Infinity;
+   174→   174→  for (let i = 0; i < analysis.envDb.length; i++) {
+   175→   175→    if (analysis.envDb[i] > envMax) envMax = analysis.envDb[i];
+   176→   176→  }
+   177→   177→  if (!isFinite(envMax)) envMax = 0;
+   178→   178→  const gateDb = envMax - 32;
+   179→   179→
+   180→   180→  let bassRmsSum = 0;
+   181→   181→  let bassRmsCount = 0;
+   182→   182→  for (let i = 0; i < frames; i++) {
+   183→   183→    if (analysis.envDb[i] > gateDb) {
+   184→   184→      bassRmsSum += Math.pow(10, (analysis.envDb[i] - envMax) / 20);
+   185→   185→      bassRmsCount++;
+   186→   186→    }
+   187→   187→  }
+   188→   188→  const bassRms = bassRmsCount > 0 ? bassRmsSum / bassRmsCount : 0.4;
+   189→   189→
+   190→   190→  c = {
+   191→   191→    analysis,
+   192→   192→    envMax,
+   193→   193→    gateDb,
+   194→   194→    bassRms,
+   195→   195→    lowConfidence,
+   196→   196→    hpKey: null,
+   197→   197→    hpChannels: null,
+   198→   198→  };
+   199→   199→  fileCache.set(chs, c);
+   200→   200→  return c;
+   201→   201→}
+   202→   202→
+   203→   203→/* ------------------------------------------------------------------ */
+   204→   204→/* Note transcription & octave mapping                                  */
+   205→   205→/* ------------------------------------------------------------------ */
+   206→   206→
+   207→   207→/** nearest semitone index (12-TET; anchor is irrelevant, A1 = 55 Hz) */
+   208→   208→function snapToNote(f: number): number {
+   209→   209→  return Math.round(12 * Math.log2(f / 55));
+   210→   210→}
+   211→   211→
+   212→   212→const noteToHz = (n: number) => 55 * Math.pow(2, n / 12);
+   213→   213→
+   214→   214→/** Result of transcribing + mapping the bassline into the sub band. */
+   215→   215→export interface BasslineMap {
+   216→   216→  /** mapped sub frequency per frame (Hz); 0 where nothing is mapped yet */
+   217→   217→  targets: Float32Array;
+   218→   218→  /** global octave shift applied to the whole line (−1 … 4) */
+   219→   219→  octaveShift: number;
+   220→   220→  /** distinct source notes mapped */
+   221→   221→  noteCount: number;
+   222→   222→  /** span of mapped sub frequencies over confirmed notes (Hz); [0,0] if none */
+   223→   223→  subRange: [number, number];
+   224→   224→}
+   225→   225→
+   226→   226→/**
+   227→   227→ * Deterministic global mapping. The whole bassline is shifted by ONE
+   228→   228→ * octave count (kStar) so its median centers on the band — intervals are
+   229→   229→ * preserved exactly, so the sub plays the original melody instead of the
+   230→   230→ * per-note "closest octave" zigzag (which turned a 2-semitone step into a
+   231→   231→ * 10-semitone leap and sounded like a second, unrelated bass line).
+   232→   232→ *
+   233→   233→ * Line-level anti-collision guard: if the line's median note would land
+   234→   234→ * in unison with an original note that survives the removal high-pass,
+   235→   235→ * the WHOLE line shifts one more octave down — one consistent move, no
+   236→   236→ * per-note leaps. Two sines at the same pitch but different phase drift
+   237→   237→ * in and out of phase — the "two bass frequencies modulating each other"
+   238→   238→ * wobble. (Octave-related originals collapsing onto the same sub pitch
+   239→   239→ * is normal rebass behaviour and does not beat.)
+   240→   240→ *
+   241→   241→ * Never below the band: every mapped frequency is held at or above
+   242→   242→ * rangeLow, so a 29–34 Hz setting never turns into a 20 Hz rumble
+   243→   243→ * small speakers can't even reproduce.
+   244→   244→ */
+   245→   245→export function mapBasslineNotes(
+   246→   246→  analysis: BassAnalysis,
+   247→   247→  low: number,
+   248→   248→  high: number,
+   249→   249→  /** resolved removal cutoff in Hz — originals near/above it survive */
+   250→   250→  cutoffHz: number,
+   251→   251→  /** removal filter steepness in dB/oct — decides how far below the cutoff a note is still audible */
+   252→   252→  removeSlopeDb: number
+   253→   253→): BasslineMap {
+   254→   254→  const frames = analysis.frames;
+   255→   255→  const fc = Math.sqrt(low * high);
+   256→   256→
+   257→   257→  // global octave shift: line median → band center. One up-shift is
+   258→   258→  // allowed for lines that already sit below the band.
+   259→   259→  const med = analysis.medianF0 > 0 ? analysis.medianF0 : 55;
+   260→   260→  let kStar = Math.round(Math.log2(med / fc));
+   261→   261→  if (kStar < -1) kStar = -1;
+   262→   262→  if (kStar > 4) kStar = 4;
+   263→   263→
+   264→   264→  // sentinel for "no confident bass this frame" — must NOT collide with a
+   265→   265→  // real note index: notes below A1 (55 Hz) have negative indices too
+   266→   266→  const NO_NOTE = -1000;
+   267→   267→
+   268→   268→  // snap every confident frame to a semitone index. Sticky deadband: once
+   269→   269→  // a note is current, a frame only switches to another note when its f0
+   270→   270→  // is clearly closer to it (> 0.85 semitone away). This kills the
+   271→   271→  // semitone flip-flop on borderline/detuned basslines — and the pitch
+   272→   272→  // sag of a decaying note (synth releases and plucked strings drift
+   273→   273→  // flat at the tail) no longer flips the sub off its note before the
+   274→   274→  // next note actually arrives.
+   275→   275→  const noteIdx = new Int32Array(frames).fill(NO_NOTE);
+   276→   276→  let curNote = Number.NaN;
+   277→   277→  for (let i = 0; i < frames; i++) {
+   278→   278→    const f = analysis.f0[i];
+   279→   279→    if (f <= 0 || analysis.conf[i] <= 0.22) continue;
+   280→   280→    if (Number.isFinite(curNote)) {
+   281→   281→      const semi = Math.abs(12 * Math.log2(f / noteToHz(curNote)));
+   282→   282→      if (semi < 0.85) {
+   283→   283→        noteIdx[i] = curNote;
+   284→   284→        continue;
+   285→   285→      }
+   286→   286→    }
+   287→   287→    curNote = snapToNote(f);
+   288→   288→    noteIdx[i] = curNote;
+   289→   289→  }
+   290→   290→
+   291→   291→  // group consecutive frames into note runs (single-frame gaps tolerated)
+   292→   292→  interface Run {
+   293→   293→    note: number;
+   294→   294→    start: number;
+   295→   295→    end: number;
+   296→   296→    len: number;
+   297→   297→  }
+   298→   298→  const runs: Run[] = [];
+   299→   299→  let i = 0;
+   300→   300→  while (i < frames) {
+   301→   301→    if (noteIdx[i] === NO_NOTE) {
+   302→   302→      i++;
+   303→   303→      continue;
+   304→   304→    }
+   305→   305→    const note = noteIdx[i];
+   306→   306→    let j = i;
+   307→   307→    let len = 0;
+   308→   308→    while (j < frames) {
+   309→   309→      if (noteIdx[j] === note) {
+   310→   310→        len++;
+   311→   311→        j++;
+   312→   312→      } else if (
+   313→   313→        noteIdx[j] === NO_NOTE &&
+   314→   314→        j + 1 < frames &&
+   315→   315→        noteIdx[j + 1] === note
+   316→   316→      ) {
+   317→   317→        j++; // tolerate a single dropout frame inside the run
+   318→   318→      } else {
+   319→   319→        break;
+   320→   320→      }
+   321→   321→    }
+   322→   322→    runs.push({ note, start: i, end: j, len });
+   323→   323→    i = j;
+   324→   324→  }
+   325→   325→
+   326→   326→  // which original notes actually occur, and which of them the removal
+   327→   327→  // high-pass leaves audible. Slope-aware threshold: an N dB/oct
+   328→   328→  // high-pass leaves a note at f roughly N·log2(cutoff/f) dB down, so a
+   329→   329→  // note stays audible (≥ −18 dB, before the sidechain duck takes
+   330→   330→  // another 6–12 dB) down to cutoff·2^(−18/N). The old fixed factor
+   331→   331→  // (0.945 ≈ one semitone below the corner) ignored the slope: at
+   332→   332→  // 48 dB/oct notes 2–4 semitones below the corner still passed at
+   333→   333→  // −10…−25 dB, and at 12 dB/oct almost the whole bassline survived.
+   334→   334→  // A sub note at (near-)unison with such a residual beats slowly
+   335→   335→  // against it — the "two bass frequencies modulating" wobble.
+   336→   336→  const AUDIBLE_RESIDUAL_DB = 18;
+   337→   337→  const usedNotes = new Set<number>();
+   338→   338→  for (const r of runs) if (r.len >= 2) usedNotes.add(r.note);
+   339→   339→  const surviveThresh =
+   340→   340→    cutoffHz *
+   341→   341→    Math.pow(2, -AUDIBLE_RESIDUAL_DB / Math.max(12, removeSlopeDb));
+   342→   342→  const surviving = new Set<number>();
+   343→   343→  for (const n of usedNotes) {
+   344→   344→    if (noteToHz(n) >= surviveThresh) surviving.add(n);
+   345→   345→  }
+   346→   346→
+   347→   347→  // Line-level anti-collision guard: if the line's MEDIAN note still
+   348→   348→  // lands in unison with a surviving original at this octave shift (a
+   349→   349→  // manual cutoff that doesn't clear the line, or a bassline that
+   350→   350→  // already sits inside the band), drop the whole line one more octave.
+   351→   351→  // One consistent shift for every note — the previous per-note guard
+   352→   352→  // moved individual colliding notes up octaves while their neighbours
+   353→   353→  // stayed put, and the sub audibly "bounced" up and down through those
+   354→   354→  // sections.
+   355→   355→  const medNote = snapToNote(med);
+   356→   356→  let kLine = kStar;
+   357→   357→  while (kLine < 5 && surviving.has(medNote - 12 * kLine)) kLine++;
+   358→   358→  kStar = kLine;
+   359→   359→
+   360→   360→  const targets = new Float32Array(frames);
+   361→   361→  let minHz = Infinity;
+   362→   362→  let maxHz = 0;
+   363→   363→
+   364→   364→  /* Melodic mapping: run-by-run targets, every note held at or above
+   365→   365→   * the band floor. Notes that would map to 16–25 Hz (inaudible on
+   366→   366→   * almost any speaker, and the reason a "29–34 Hz" rebass sounded
+   367→   367→   * like 20 Hz or less) sit AT the floor instead of sinking under it.
+   368→   368→   * (The old "extreme" mode locked onto the dominant note of a ±1 s
+   369→   369→   * median window — on busy basslines that median never flipped, so
+   370→   370→   * the sub sat on ONE pitch for the whole song while the band's other
+   371→   371→   * notes never got played, and when it did flip it landed up to a
+   372→   372→   * second late. Following every note fixes both.) */
+   373→   373→  {
+   374→   374→    let lastNote: number | null = null;
+   375→   375→    for (const r of runs) {
+   376→   376→      const runNote = r.len >= 2 ? r.note : lastNote;
+   377→   377→      if (runNote !== null) {
+   378→   378→        const hz = Math.max(low, noteToHz(runNote - 12 * kStar));
+   379→   379→        for (let f = r.start; f < r.end; f++) targets[f] = hz;
+   380→   380→        if (r.len >= 2) {
+   381→   381→          lastNote = r.note;
+   382→   382→          if (hz < minHz) minHz = hz;
+   383→   383→          if (hz > maxHz) maxHz = hz;
+   384→   384→        }
+   385→   385→      }
+   386→   386→    }
+   387→   387→  }
+   388→   388→  const subRange: [number, number] = maxHz > 0 ? [minHz, maxHz] : [0, 0];
+   389→   389→
+   390→   390→  // fill gaps between runs with the nearest run's frequency so the glide
+   391→   391→  // never has to travel from silence
+   392→   392→  let prev = 0;
+   393→   393→  for (let f = 0; f < frames; f++) {
+   394→   394→    if (targets[f] > 0) prev = targets[f];
+   395→   395→    else targets[f] = prev;
+   396→   396→  }
+   397→   397→  // fill any remaining leading gap with the first mapped note
+   398→   398→  let next = 0;
+   399→   399→  for (let f = frames - 1; f >= 0; f--) {
+   400→   400→    if (targets[f] > 0) next = targets[f];
+   401→   401→    else if (next > 0) targets[f] = next;
+   402→   402→  }
+   403→   403→
+   404→   404→  return {
+   405→   405→    targets,
+   406→   406→    octaveShift: kStar,
+   407→   407→    noteCount: usedNotes.size,
+   408→   408→    subRange,
+   409→   409→  };
+   410→   410→}
+   411→   411→
+   412→   412→/* ------------------------------------------------------------------ */
+   413→   413→/* Main processor                                                       */
+   414→   414→/* ------------------------------------------------------------------ */
+   415→   415→
+   416→   416→export async function processRebass(
+   417→   417→  chs: Channels,
+   418→   418→  fs: number,
+   419→   419→  opts: RebassOptions,
+   420→   420→  onProgress?: ProgressFn
+   421→   421→): Promise<{ channels: Channels; info: RebassInfo }> {
+   422→   422→  const low = Math.max(16, Math.min(opts.rangeLow, 200));
+   423→   423→  const high = Math.max(low + 2, Math.min(opts.rangeHigh, 220));
+   424→   424→  const N = chs[0].length;
+   425→   425→
+   426→   426→  /* ---------------- 1. analysis (cached) ---------------- */
+   427→   427→  const cache = await getFileCache(chs, fs, onProgress);
+   428→   428→  const analysis = cache.analysis;
+   429→   429→  const frames = analysis.frames;
+   430→   430→
+   431→   431→  /* ---------------- 2. resolve the removal cutoff ---------------- */
+   432→   432→  // "auto" clears the entire detected bassline: p90 of the pitch track
+   433→   433→  // plus four semitones of transition-band margin (a 48 dB/oct
+   434→   434→  // high-pass leaves a note AT the corner only −12 dB, and the previous
+   435→   435→  // two-semitone margin left the top of the bassline just −8…−12 dB
+   436→   436→  // down — still loud enough to beat against a sub at the same pitch;
+   437→   437→  // +4 semitones pushes the p90 note to ~−27 dB), always at least the
+   438→   438→  // top of the target band.
+   439→   439→  let cutoffHz: number;
+   440→   440→  if (opts.removeBelowHz === "auto") {
+   441→   441→    const p90 = analysis.rangeF0[1];
+   442→   442→    cutoffHz = Math.min(
+   443→   443→      160,
+   444→   444→      Math.max(high, p90 > 0 ? p90 * 1.26 : 0, 30)
+   445→   445→    );
+   446→   446→  } else {
+   447→   447→    cutoffHz = Math.max(16, Math.min(opts.removeBelowHz, 250));
+   448→   448→  }
+   449→   449→
+   450→   450→  /* ---------------- 3. transcribe to notes ---------------- */
+   451→   451→  if (onProgress) await onProgress(0.52, "Mapping bassline");
+   452→   452→  const { targets, octaveShift, noteCount, subRange } = mapBasslineNotes(
+   453→   453→    analysis,
+   454→   454→    low,
+   455→   455→    high,
+   456→   456→    cutoffHz,
+   457→   457→    opts.removeSlope
+   458→   458→  );
+   459→   459→
+   460→   460→  // per-frame amplitude target (0..1), normalized so p95 of active = 1.
+   461→   461→  // The gate uses hysteresis (5 dB) and bridges single-frame pitch
+   462→   462→  // dropouts so the sub never stutters when the level or the pitch
+   463→   463→  // confidence hovers around the gate boundary.
+   464→   464→  const envLin = new Float32Array(frames);
+   465→   465→  const envDb = analysis.envDb;
+   466→   466→  const nEnv = Math.min(frames, envDb.length);
+   467→   467→  let gateOn = false;
+   468→   468→  for (let f = 0; f < frames; f++) {
+   469→   469→    const envOk =
+   470→   470→      f < nEnv && envDb[f] > (gateOn ? cache.gateDb - 5 : cache.gateDb);
+   471→   471→    let pitchOk = analysis.f0[f] > 0;
+   472→   472→    if (!pitchOk && f > 0 && f + 1 < frames) {
+   473→   473→      pitchOk = analysis.f0[f - 1] > 0 && analysis.f0[f + 1] > 0;
+   474→   474→    }
+   475→   475→    gateOn = envOk && pitchOk;
+   476→   476→    envLin[f] =
+   477→   477→      gateOn && f < nEnv
+   478→   478→        ? Math.min(1, dbToGain(Math.min(0, envDb[f] - cache.envMax)))
+   479→   479→        : 0;
+   480→   480→  }
+   481→   481→  const activeVals: number[] = [];
+   482→   482→  for (let f = 0; f < frames; f++) {
+   483→   483→    if (envLin[f] > 0.02) activeVals.push(envLin[f]);
+   484→   484→  }
+   485→   485→  activeVals.sort((a, b) => a - b);
+   486→   486→  const p95 =
+   487→   487→    activeVals.length > 0
+   488→   488→      ? activeVals[Math.floor(activeVals.length * 0.95)]
+   489→   489→      : 1;
+   490→   490→  const norm = p95 > 0.001 ? 1 / p95 : 1;
+   491→   491→  for (let f = 0; f < frames; f++) {
+   492→   492→    envLin[f] = Math.min(1.15, envLin[f] * norm);
+   493→   493→  }
+   494→   494→
+   495→   495→  /* ---------------- 4. synthesize the sub ---------------- */
+   496→   496→  if (onProgress) await onProgress(0.58, "Forging sub-bass");
+   497→   497→  const sub = new Float32Array(N);
+   498→   498→  // sub presence 0..1 per sample (pre-gain) — drives the sidechain duck
+   499→   499→  const envTrack = new Float32Array(N);
+   500→   500→  const hopSamples = analysis.hopSec * fs;
+   501→   501→  // frame f's estimates describe the CENTER of its analysis window
+   502→   502→  // [f·hop, f·hop + 2·centerOffset]. Driving the synth at the window
+   503→   503→  // start instead made every note change and envelope movement land
+   504→   504→  // roughly half a window (~128 ms) before the actual note.
+   505→   505→  const centerSamples = analysis.centerOffsetSec * fs;
+   506→   506→  // Note-confirmation delay. Even window-centered, a frame can report a
+   507→   507→  // NEW note before its true onset: the 256 ms window straddles the
+   508→   508→  // change, and when the old note's tail is quiet the attack transient
+   509→   509→  // alone can dominate the autocorrelation — the detected switch then
+   510→   510→  // lands up to ~100 ms early and the sub changed pitch before the
+   511→   511→  // original bass did. Consuming every frame ~1.5 hops later holds the
+   512→   512→  // sub on the old note until the new one is genuinely there (the
+   513→   513→  // portamento glide adds its own few ms on top, so the switch lands
+   514→   514→  // on the beat, never ahead of it).
+   515→   515→  const confirmSamples = Math.min(0.12, analysis.hopSec * 1.5) * fs;
+   516→   516→
+   517→   517→  const times = FOLLOW_TIMES[opts.follow];
+   518→   518→  // attack/release never shorter than a fraction of the sub period —
+   519→   519→  // faster envelopes amplitude-modulate deep notes and sound shaky
+   520→   520→  const periodSec = 1 / Math.max(1, low);
+   521→   521→  const atkSec = Math.max(times.atk, periodSec * 0.5);
+   522→   522→  const relSec = Math.max(times.rel, periodSec * 2);
+   523→   523→  const atkCoef = Math.exp(-1 / (fs * atkSec));
+   524→   524→  const relCoef = Math.exp(-1 / (fs * relSec));
+   525→   525→  const glideCoef = Math.exp(-1 / (fs * times.glide));
+   526→   526→
+   527→   527→  let logF = Math.log(low);
+   528→   528→  let envState = 0;
+   529→   529→  let phase = 0;
+   530→   530→  let subActive = 0;
+   531→   531→  let lastYield = 0;
+   532→   532→  // cached while the frequency is steady — avoids two Math calls per sample
+   533→   533→  let fCur = low;
+   534→   534→  let inc = (2 * Math.PI * fCur) / fs;
+   535→   535→
+   536→   536→  for (let n = 0; n < N; n++) {
+   537→   537→    const fpos = Math.max(0, (n - centerSamples - confirmSamples) / hopSamples);
+   538→   538→    const i0 = Math.min(frames - 1, Math.floor(fpos));
+   539→   539→    const i1 = Math.min(frames - 1, i0 + 1);
+   540→   540→    const fr = fpos - i0;
+   541→   541→
+   542→   542→    // glide toward the current note (log-domain portamento). exp() is only
+   543→   543→    // needed while the glide is actually converging
+   544→   544→    const ta = targets[i0];
+   545→   545→    const tb = targets[i1];
+   546→   546→    let hz = 0;
+   547→   547→    if (ta > 0 && tb > 0) hz = ta + (tb - ta) * fr;
+   548→   548→    else if (ta > 0) hz = ta;
+   549→   549→    else if (tb > 0) hz = tb;
+   550→   550→    if (hz > 0) {
+   551→   551→      const delta = (Math.log(hz) - logF) * (1 - glideCoef);
+   552→   552→      if (delta !== 0) {
+   553→   553→        logF += delta;
+   554→   554→        if (Math.abs(delta) > 1e-10) {
+   555→   555→          fCur = Math.min(1000, Math.exp(logF));
+   556→   556→          inc = (2 * Math.PI * fCur) / fs;
+   557→   557→        }
+   558→   558→      }
+   559→   559→    }
+   560→   560→
+   561→   561→    // smooth per-sample envelope
+   562→   562→    const ampT = envLin[i0] + (envLin[i1] - envLin[i0]) * fr;
+   563→   563→    envState =
+   564→   564→      ampT > envState
+   565→   565→        ? atkCoef * envState + (1 - atkCoef) * ampT
+   566→   566→        : relCoef * envState + (1 - relCoef) * ampT;
+   567→   567→
+   568→   568→    phase += inc;
+   569→   569→    if (phase >= 2 * Math.PI) phase -= 2 * Math.PI;
+   570→   570→
+   571→   571→    sub[n] = Math.sin(phase) * envState;
+   572→   572→    envTrack[n] = envState;
+   573→   573→    if (envState > 0.02) subActive++;
+   574→   574→
+   575→   575→    if (onProgress && (n & 0x1fffff) === 0 && n - lastYield > 900000) {
+   576→   576→      lastYield = n;
+   577→   577→      await onProgress(0.58 + (n / N) * 0.12, "Forging sub-bass");
+   578→   578→    }
+   579→   579→  }
+   580→   580→
+   581→   581→  // scale sub level relative to the original bass loudness, with a peak
+   582→   582→  // cap that keeps the limiter from riding the sub's own cycles
+   583→   583→  let subRms = 0;
+   584→   584→  for (let n = 0; n < N; n++) subRms += sub[n] * sub[n];
+   585→   585→  subRms = Math.sqrt(subRms / Math.max(1, N));
+   586→   586→  const targetRms = cache.bassRms * dbToGain(opts.subLevelDb);
+   587→   587→  let subGain = subRms > 1e-6 ? targetRms / subRms : 0;
+   588→   588→  const subPeakPre = truePeak([sub]);
+   589→   589→  const cap = dbToGain(SUB_PEAK_CAP_DB);
+   590→   590→  if (subPeakPre * subGain > cap) subGain = cap / Math.max(subPeakPre, 1e-6);
+   591→   591→  for (let n = 0; n < N; n++) sub[n] *= subGain;
+   592→   592→  const subPeakDb = gainToDb(truePeak([sub]));
+   593→   593→
+   594→   594→  /* ---------------- 5. remove original bass + mix ---------------- */
+   595→   595→  if (onProgress) await onProgress(0.72, "Removing original bass");
+   596→   596→  const cascades = Math.max(1, Math.round(opts.removeSlope / 12));
+   597→   597→  const hpKey = `${Math.round(cutoffHz * 10)}|${opts.removeSlope}`;
+   598→   598→  let dry: Channels;
+   599→   599→  if (cache.hpKey === hpKey && cache.hpChannels) {
+   600→   600→    dry = cache.hpChannels;
+   601→   601→  } else {
+   602→   602→    dry = await filterChannels(
+   603→   603→      chs,
+   604→   604→      fs,
+   605→   605→      { type: "highpass", freq: cutoffHz },
+   606→   606→      cascades
+   607→   607→    );
+   608→   608→    cache.hpKey = hpKey;
+   609→   609→    cache.hpChannels = dry;
+   610→   610→  }
+   611→   611→  // Sidechain duck: while the sub sounds, the original's low band dips so
+   612→   612→  // the layers never fight (deeper dip when the sub is set louder:
+   613→   613→  // subLevelDb −12…+12 → 6…12 dB).
+   614→   614→  const duckDbAmt =
+   615→   615→    6 + 6 * Math.min(1, Math.max(0, (opts.subLevelDb + 12) / 12));
+   616→   616→  const duckDepth = 1 - dbToGain(-duckDbAmt);
+   617→   617→  const duckHz = Math.min(
+   618→   618→    180,
+   619→   619→    Math.max(90, Math.max(low, cutoffHz) * 3)
+   620→   620→  );
+   621→   621→  // Linkwitz-Riley split (2 cascaded biquads per side = LR4): the low and
+   622→   622→  // high paths sum back to an allpass — flat magnitude, no phase-boost
+   623→   623→  // artefacts — so the gain applied to the low path is exact at every
+   624→   624→  // frequency. (Subtracting a lowpassed copy instead would boost
+   625→   625→  // frequencies where the filter's phase lag turns subtraction into
+   626→   626→  // addition.)
+   627→   627→  const lowPath = await filterChannels(
+   628→   628→    dry,
+   629→   629→    fs,
+   630→   630→    { type: "lowpass", freq: duckHz },
+   631→   631→    2
+   632→   632→  );
+   633→   633→  const highPath = await filterChannels(
+   634→   634→    dry,
+   635→   635→    fs,
+   636→   636→    { type: "highpass", freq: duckHz },
+   637→   637→    2
+   638→   638→  );
+   639→   639→
+   640→   640→  // highPath is a fresh copy we own — accumulate the ducked low band and
+   641→   641→  // the sub straight into it
+   642→   642→  const out = highPath;
+   643→   643→  for (let c = 0; c < out.length; c++) {
+   644→   644→    const ch = out[c];
+   645→   645→    const lp = lowPath[c];
+   646→   646→    for (let n = 0; n < N; n++) {
+   647→   647→      const duck = Math.min(1, envTrack[n]);
+   648→   648→      ch[n] += lp[n] * (1 - duckDepth * duck) + sub[n];
+   649→   649→    }
+   650→   650→  }
+   651→   651→
+   652→   652→  /* ---------------- 5. limiter ---------------- */
+   653→   653→  // long release + long lookahead: the gain change per sub cycle stays
+   654→   654→  // tiny, so the low end never trembles even when the limiter is working
+   655→   655→  if (onProgress) await onProgress(0.85, "Limiting");
+   656→   656→  const limiter = await limitChannels(out, fs, {
+   657→   657→    ceilingDb: -0.3,
+   658→   658→    lookaheadMs: 12,
+   659→   659→    releaseMs: 300,
+   660→   660→    onProgress: async (f) => {
+   661→   661→      if (onProgress) await onProgress(0.85 + f * 0.15, "Limiting");
+   662→   662→    },
+   663→   663→  });
+   664→   664→
+   665→   665→  /* ---------------- 6. stats ---------------- */
+   666→   666→  // own copies of the per-frame frequency + level so the info object stays
+   667→   667→  // valid no matter what callers do with intermediate buffers
+   668→   668→  const subTrack: SubFrequencyTrack = {
+   669→   669→    hz: targets.slice(),
+   670→   670→    level: envLin.slice(),
+   671→   671→    hopSec: analysis.hopSec,
+   672→   672→    centerOffsetSec: analysis.centerOffsetSec,
+   673→   673→    confirmSec: Math.min(0.12, analysis.hopSec * 1.5),
+   674→   674→  };
+   675→   675→  const info: RebassInfo = {
+   676→   676→    analysis,
+   677→   677→    cutoffHz,
+   678→   678→    subRangeHz: subRange,
+   679→   679→    subActivePct: N > 0 ? (subActive / N) * 100 : 0,
+   680→   680→    octaveShift,
+   681→   681→    subPeakDb,
+   682→   682→    limiter,
+   683→   683→    lowConfidence: cache.lowConfidence,
+   684→   684→    noteCount,
+   685→   685→    subTrack,
+   686→   686→  };
+   687→   687→  if (onProgress) await onProgress(1);
+   688→   688→  return { channels: out, info };
+   689→   689→}
+   690→   690→
+   691→   691→/** helper for tools that just need a mono reference quickly */
+   692→   692→export function monoReference(chs: Channels): Float32Array {
+   693→   693→  return mixdown(chs);
+   694→   694→}
+   695→   695→
+   696→   696→export function rebassDefaults(): RebassOptions {
+   697→   697→  return {
+   698→   698→    rangeLow: 29,
+   699→   699→    rangeHigh: 34,
+   700→   700→    removeBelowHz: "auto",
+   701→   701→    removeSlope: 48,
+   702→   702→    subLevelDb: 10,
+   703→   703→    follow: "fast",
+   704→   704→  };
+   705→   705→}
+   706→   706→
+   707→   707→export { copyChannels };
+   708→   708→
