@@ -261,6 +261,7 @@ export default function RebasserTool() {
             original={channels!}
             processed={proc.result?.channels ?? null}
             fs={fs}
+            subTrack={proc.result?.info?.subTrack ?? null}
             hint="Live preview — keep it playing while you tweak, the track updates itself"
           />
           {proc.error ? (

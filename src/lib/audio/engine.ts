@@ -120,6 +120,51 @@ export function formatDb(db: number): string {
   return `${sign}${db.toFixed(1)} dB`;
 }
 
+/* ------------------------------------------------------------------ */
+/* Note names (12-TET) — used by the live bass-frequency readouts      */
+/* ------------------------------------------------------------------ */
+
+const NOTE_NAMES = [
+  "C",
+  "C♯",
+  "D",
+  "D♯",
+  "E",
+  "F",
+  "F♯",
+  "G",
+  "G♯",
+  "A",
+  "A♯",
+  "B",
+];
+
+/**
+ * Nearest 12-TET note for a frequency: name + octave (scientific pitch
+ * notation, A4 = 440) plus the cents deviation from exact tuning.
+ */
+export function noteNameFromHz(
+  hz: number
+): { note: string; cents: number } | null {
+  if (!Number.isFinite(hz) || hz <= 0) return null;
+  const midiFloat = 69 + 12 * Math.log2(hz / 440);
+  const midi = Math.round(midiFloat);
+  const idx = ((midi % 12) + 12) % 12;
+  const octave = Math.floor(midi / 12) - 1;
+  const exact = 440 * Math.pow(2, (midi - 69) / 12);
+  const cents = Math.round(1200 * Math.log2(hz / exact));
+  return { note: `${NOTE_NAMES[idx]}${octave}`, cents };
+}
+
+/** formatted note + cents, e.g. "B0 · +7¢" */
+export function formatNoteCents(hz: number): string {
+  const n = noteNameFromHz(hz);
+  if (!n) return "—";
+  if (Math.abs(n.cents) <= 2) return n.note;
+  const sign = n.cents > 0 ? "+" : "−";
+  return `${n.note} ${sign}${Math.abs(n.cents)}¢`;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes > 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes > 1024) return `${Math.round(bytes / 1024)} KB`;

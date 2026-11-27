@@ -67,4 +67,4 @@ server.log
 /download/
 /.zscripts/
 /mini-services/
-Caddyfile
+Caddyfiletool-results/

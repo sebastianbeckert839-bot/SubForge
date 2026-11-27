@@ -90,6 +90,29 @@ export interface RebassInfo {
   lowConfidence: boolean;
   /** number of distinct bass notes mapped into the sub */
   noteCount: number;
+  /** per-frame sub frequency + level, so players can show the exact
+   * frequency the synthesized sub is playing at any moment */
+  subTrack: SubFrequencyTrack;
+}
+
+/**
+ * The synthesized sub's frequency over time, one entry per analysis
+ * frame. Consumers map playback time → frame with
+ * `(t − centerOffsetSec − confirmSec) / hopSec` — the exact same mapping
+ * the synthesizer applies, so a readout driven by this track is sample-
+ * accurate to what is actually audible.
+ */
+export interface SubFrequencyTrack {
+  /** mapped sub frequency per frame (Hz); the note the sub is playing */
+  hz: Float32Array;
+  /** sub envelope per frame, 0..1 (0 = sub silent that frame) */
+  level: Float32Array;
+  /** hop duration in seconds */
+  hopSec: number;
+  /** window-center offset in seconds */
+  centerOffsetSec: number;
+  /** note-confirmation delay applied by the synth, seconds */
+  confirmSec: number;
 }
 
 /** glide / attack / release times per follow mode (seconds) */
@@ -640,6 +663,15 @@ export async function processRebass(
   });
 
   /* ---------------- 6. stats ---------------- */
+  // own copies of the per-frame frequency + level so the info object stays
+  // valid no matter what callers do with intermediate buffers
+  const subTrack: SubFrequencyTrack = {
+    hz: targets.slice(),
+    level: envLin.slice(),
+    hopSec: analysis.hopSec,
+    centerOffsetSec: analysis.centerOffsetSec,
+    confirmSec: Math.min(0.12, analysis.hopSec * 1.5),
+  };
   const info: RebassInfo = {
     analysis,
     cutoffHz,
@@ -650,6 +682,7 @@ export async function processRebass(
     limiter,
     lowConfidence: cache.lowConfidence,
     noteCount,
+    subTrack,
   };
   if (onProgress) await onProgress(1);
   return { channels: out, info };

@@ -10,8 +10,13 @@
  *
  * Everything is customizable on every style: photo backgrounds with blur /
  * darken / bass pulse, floating particles, custom fonts, draggable text and
- * visualizer placement, colors, glow, sensitivity and more.
+ * visualizer placement, colors, glow, sensitivity and more — plus the live
+ * bass-frequency readout (the exact note the bass is playing, anywhere on
+ * the frame, fully styled).
  */
+
+import { noteNameFromHz } from "@/lib/audio/engine";
+import type { BassLiveTrack } from "./bass-live";
 
 export type VizPreset =
   | "bars"
@@ -35,6 +40,7 @@ export type TextFont =
   | "serif"
   | "mono";
 export type TextAlign = "left" | "center" | "right";
+export type FreqStyle = "plain" | "glow" | "box" | "bar";
 
 export interface VizSettings {
   preset: VizPreset;
@@ -114,6 +120,26 @@ export interface VizSettings {
   /** thickness of the halo / vinyl / ripple band as a fraction of
    *  min(w,h), 0.04..0.3 */
   haloSpread: number;
+
+  /* ---------------- live bass frequency readout ---------------------- */
+  /** show the live bass frequency readout overlay */
+  showFreq: boolean;
+  /** normalized anchor of the readout block (block is centered on it) */
+  freqPos: { x: number; y: number };
+  /** readout size multiplier, 0.4..3 */
+  freqScale: number;
+  /** readout text color */
+  freqColor: string;
+  /** readout font */
+  freqFont: TextFont;
+  /** readout look: plain text / glowing / boxed / boxed + level bar */
+  freqStyle: FreqStyle;
+  /** show the note name next to the Hz value */
+  freqShowNote: boolean;
+  /** decimals on the Hz value: 0, 1 or 2 */
+  freqDecimals: 0 | 1 | 2;
+  /** small label above the number ("BASS", "SUB", custom) */
+  freqLabel: string;
 }
 
 export const DEFAULT_SETTINGS: VizSettings = {
@@ -160,6 +186,15 @@ export const DEFAULT_SETTINGS: VizSettings = {
   centerSize: 0.3,
   centerRound: 0,
   haloSpread: 0.16,
+  showFreq: true,
+  freqPos: { x: 0.5, y: 0.14 },
+  freqScale: 1,
+  freqColor: "#f4f4f5",
+  freqFont: "mono",
+  freqStyle: "glow",
+  freqShowNote: true,
+  freqDecimals: 1,
+  freqLabel: "BASS",
 };
 
 /* ------------------------------------------------------------------ */
@@ -539,6 +574,13 @@ export interface VizRenderState {
   partCount: number;
   /** live ripple rings */
   rings: VizRing[];
+  /* ---- live bass readout hysteresis ---- */
+  /** last valid displayed frequency, Hz (0 = none yet) */
+  freqHz: number;
+  /** displayed bass level 0..1 (follows the analysis envelope) */
+  freqLevel: number;
+  /** render clock of the last valid frame — fades the readout after gaps */
+  freqLastT: number;
 }
 
 export function makeVizRenderState(): VizRenderState {
@@ -549,6 +591,9 @@ export function makeVizRenderState(): VizRenderState {
     parts: new Float32Array(0),
     partCount: 0,
     rings: [],
+    freqHz: 0,
+    freqLevel: 0,
+    freqLastT: -10,
   };
 }
 
@@ -574,6 +619,10 @@ export interface RenderInput {
   centerImg?: HTMLImageElement | null;
   /** per-canvas mutable state; created on first call if missing */
   state?: VizRenderState;
+  /** absolute playback time in seconds — drives the bass readout lookup */
+  timeSec?: number;
+  /** pre-analyzed bassline of the loaded track (see lib/visualizer/bass-live) */
+  bass?: BassLiveTrack | null;
 }
 
 /** smoothed 20–150 Hz energy: instant attack, ~0.7 s release so the
@@ -753,6 +802,9 @@ export function drawFrame(inp: RenderInput): void {
 
   /* ---- text ---- */
   drawTextBlock(inp);
+
+  /* ---- live bass frequency readout ---- */
+  if (s.showFreq) drawFreqReadout(inp, st);
 
   /* ---- progress bar ---- */
   if (s.showProgress) {
@@ -1478,6 +1530,218 @@ function drawTextBlock(inp: RenderInput): void {
 }
 
 /* ------------------------- shared stroke -------------------------- */
+
+/* ------------------------- live bass readout ---------------------- */
+
+/**
+ * The live bass-frequency overlay: the exact note the track's bass is
+ * playing, drawn anywhere on the frame in any of four looks. Values come
+ * from the pre-analyzed bassline (see bass-live.ts) — not a live FFT —
+ * so the number is as accurate as the Rebasser's own detection, immune
+ * to vocals, and identical between preview and export.
+ */
+function drawFreqReadout(inp: RenderInput, st: VizRenderState): void {
+  const { ctx, w, h, settings: s, t } = inp;
+  const bass = inp.bass ?? null;
+  const scaleRef = h / 1080;
+
+  /* ---- resolve the frequency at the current playback time ---- */
+  let hz = 0;
+  let level = 0;
+  let valid = false;
+  if (bass && inp.timeSec !== undefined && bass.frames > 0) {
+    // clamp negative times to frame 0 (same as the Rebasser readout) so
+    // the very start of the track still shows the first note
+    const fpos = Math.max(
+      0,
+      (inp.timeSec - bass.centerOffsetSec) / Math.max(1e-4, bass.hopSec)
+    );
+    {
+      const i0 = Math.max(0, Math.min(bass.frames - 1, Math.floor(fpos)));
+      const i1 = Math.max(0, Math.min(bass.frames - 1, i0 + 1));
+      const fr = Math.max(0, Math.min(1, fpos - i0));
+      const f0v = bass.f0[i0];
+      const f1v = bass.f0[i1];
+      const hzAt =
+        f0v > 0 && f1v > 0 ? f0v + (f1v - f0v) * fr : f0v > 0 ? f0v : f1v;
+      if (hzAt > 0) {
+        const db =
+          bass.envDb[i0] +
+          (bass.envDb[Math.min(bass.envDb.length - 1, i1)] -
+            bass.envDb[i0]) *
+            fr;
+        level = Math.max(
+          0,
+          Math.min(1, (db - bass.envMaxDb + 42) / 42)
+        );
+        hz = hzAt;
+        valid = true;
+      }
+    }
+  }
+
+  /* hysteresis: hold the last note across short dropout frames so the
+   * number doesn't blink, but track level every frame */
+  if (valid) {
+    st.freqHz = hz;
+    st.freqLastT = t;
+  } else {
+    hz = st.freqHz;
+  }
+  // level eases toward the target so the readout breathes with the music
+  st.freqLevel += (level - st.freqLevel) * 0.35;
+  // after 1.2 s of no bass at all, let the value fade out
+  const stale = t - st.freqLastT > 1.2;
+  const active = hz > 0 && !stale;
+
+  /* ---- compose the strings ---- */
+  const numText = active
+    ? hz.toFixed(s.freqDecimals)
+    : bass
+      ? "— — —"
+      : "· · ·";
+  const note = active ? noteNameFromHz(hz) : null;
+
+  const label = s.freqLabel.trim();
+  const base = Math.max(12, h * 0.042 * s.freqScale);
+  const fam = fontFamily(s.freqFont);
+  const numFont = `800 ${base}px ${fam}`;
+  const unitSize = Math.max(8, base * 0.5);
+  const noteSize = Math.max(8, base * 0.44);
+  const labelSize = Math.max(7, base * 0.3);
+
+  /* ---- measure ---- */
+  ctx.save();
+  ctx.font = numFont;
+  const numW = ctx.measureText(numText).width;
+  ctx.font = `700 ${unitSize}px ${fam}`;
+  const unitW = ctx.measureText("Hz").width;
+  let noteW = 0;
+  if (s.freqShowNote && note) {
+    ctx.font = `700 ${noteSize}px ${fam}`;
+    noteW = ctx.measureText(note.note).width + base * 0.32;
+  }
+  ctx.font = `700 ${labelSize}px ${fam}`;
+  const labelW = label ? ctx.measureText(label.toUpperCase()).width : 0;
+
+  const gapUnit = base * 0.16;
+  const lineH = base * 1.04;
+  const labelH = label ? labelSize * 1.9 : 0;
+  const blockW =
+    Math.max(numW + gapUnit + unitW + noteW, labelW) + base * 0.5;
+  const blockH = labelH + lineH + (s.freqStyle === "bar" ? base * 0.42 : 0);
+  const cx = Math.max(blockW / 2, Math.min(w - blockW / 2, s.freqPos.x * w));
+  const cy = Math.max(blockH / 2, Math.min(h - blockH / 2, s.freqPos.y * h));
+  ctx.restore();
+
+  /* subtle pulse while the bass actually sounds */
+  const pulse = 1 + 0.045 * st.freqLevel;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(pulse, pulse);
+  ctx.textBaseline = "alphabetic";
+
+  /* box / bar backdrop */
+  if (s.freqStyle === "box" || s.freqStyle === "bar") {
+    const padX = base * 0.42;
+    const padY = base * 0.3;
+    ctx.save();
+    roundRectPath(
+      ctx,
+      -blockW / 2 - padX * 0.2,
+      -blockH / 2 - padY * 0.2,
+      blockW + padX * 0.4,
+      blockH + padY * 0.4,
+      base * 0.22
+    );
+    ctx.fillStyle = "rgba(0,0,0,0.42)";
+    ctx.strokeStyle = rgba(s.freqColor, 0.28);
+    ctx.lineWidth = Math.max(1, 1.6 * scaleRef);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const glow = s.freqStyle === "glow" || s.freqStyle === "bar";
+  if (glow) {
+    ctx.shadowColor = rgba(s.freqColor, 0.85);
+    ctx.shadowBlur = base * 0.55 * (0.5 + 0.5 * st.freqLevel);
+  } else {
+    ctx.shadowColor = "rgba(0,0,0,0.5)";
+    ctx.shadowBlur = Math.max(2, h * 0.006);
+  }
+  ctx.fillStyle = s.freqColor;
+
+  /* optional label line */
+  let y = blockH / 2 - lineH * 0.86;
+  if (label) {
+    ctx.font = `700 ${labelSize}px ${fam}`;
+    ctx.globalAlpha = 0.75;
+    try {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+        `${(labelSize * 0.28).toFixed(2)}px`;
+    } catch {
+      /* not supported — fine */
+    }
+    ctx.textAlign = "center";
+    ctx.fillText(label.toUpperCase(), 0, y);
+    try {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+        "0px";
+    } catch {
+      /* not supported — fine */
+    }
+    ctx.globalAlpha = 1;
+    y += labelH;
+  }
+
+  /* number + Hz + note on one baseline */
+  const totalW = numW + gapUnit + unitW + noteW;
+  let x = -totalW / 2;
+  ctx.textAlign = "left";
+  ctx.font = numFont;
+  ctx.fillText(numText, x, y);
+  x += numW + gapUnit;
+  ctx.font = `700 ${unitSize}px ${fam}`;
+  ctx.globalAlpha = 0.8;
+  ctx.fillText("Hz", x, y);
+  ctx.globalAlpha = 1;
+  if (s.freqShowNote && note) {
+    x += unitW + base * 0.32;
+    ctx.font = `700 ${noteSize}px ${fam}`;
+    ctx.globalAlpha = 0.92;
+    ctx.fillText(note.note, x, y);
+    ctx.globalAlpha = 1;
+  }
+  ctx.shadowBlur = 0;
+
+  /* level bar */
+  if (s.freqStyle === "bar") {
+    const barW = blockW * 0.92;
+    const barH = Math.max(3, base * 0.09);
+    const barY = blockH / 2 - barH - base * 0.08;
+    ctx.fillStyle = rgba(s.freqColor, 0.18);
+    roundRectPath(ctx, -barW / 2, barY, barW, barH, barH / 2);
+    ctx.fill();
+    ctx.fillStyle = s.freqColor;
+    if (st.freqLevel > 0.01) {
+      roundRectPath(
+        ctx,
+        -barW / 2,
+        barY,
+        Math.max(barH, barW * st.freqLevel),
+        barH,
+        barH / 2
+      );
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+/* ------------------------- shared stroke (orig) ------------------- */
 
 function makeHorizontalStroke(
   ctx: CanvasRenderingContext2D,

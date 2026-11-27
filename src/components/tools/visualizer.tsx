@@ -34,6 +34,10 @@ import {
   downloadBlob,
 } from "@/lib/audio/engine";
 import {
+  getBassLiveTrack,
+  type BassLiveTrack,
+} from "@/lib/visualizer/bass-live";
+import {
   drawFrame,
   videoDims,
   DEFAULT_SETTINGS,
@@ -48,6 +52,7 @@ import {
   type VizFormat,
   type TextFont,
   type TextAlign,
+  type FreqStyle,
 } from "@/lib/visualizer/render";
 
 /* ------------------------------------------------------------------ */
@@ -219,7 +224,7 @@ interface ExportState {
   progress: number;
 }
 
-type DragMode = "off" | "text" | "viz";
+type DragMode = "off" | "text" | "viz" | "freq";
 
 const BG_CHIPS: { label: string; url: string | null }[] = [
   { label: "None", url: null },
@@ -257,6 +262,15 @@ const TEXT_LAYOUTS: { label: string; apply: (s: VizSettings) => VizSettings }[] 
   },
 ];
 
+const FREQ_LAYOUTS: { label: string; pos: { x: number; y: number } }[] = [
+  { label: "Top center", pos: { x: 0.5, y: 0.12 } },
+  { label: "Top left", pos: { x: 0.17, y: 0.12 } },
+  { label: "Top right", pos: { x: 0.83, y: 0.12 } },
+  { label: "Bottom center", pos: { x: 0.5, y: 0.9 } },
+  { label: "Bottom left", pos: { x: 0.17, y: 0.9 } },
+  { label: "Bottom right", pos: { x: 0.83, y: 0.9 } },
+];
+
 export default function VisualizerTool() {
   const { channels, fs, meta, baseName } = useAudioStore();
 
@@ -274,6 +288,9 @@ export default function VisualizerTool() {
   const [dragMode, setDragMode] = useState<DragMode>("off");
   const [activeLayout, setActiveLayout] = useState<string | undefined>();
   const [activeBgChip, setActiveBgChip] = useState<string | undefined>();
+  const [activeFreqLayout, setActiveFreqLayout] = useState<string | undefined>();
+  /** "detecting" while the background bassline analysis runs */
+  const [bassDetecting, setBassDetecting] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const settingsRef = useRef(settings);
@@ -295,6 +312,8 @@ export default function VisualizerTool() {
   const bgImgRef = useRef<HTMLImageElement | null>(null);
   const centerImgRef = useRef<HTMLImageElement | null>(null);
   const vizStateRef = useRef(makeVizRenderState());
+  // pre-analyzed bassline for the live frequency readout
+  const bassTrackRef = useRef<BassLiveTrack | null>(null);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -386,7 +405,39 @@ export default function VisualizerTool() {
     void document.fonts
       .load(`700 32px ${fontFamily(settings.font)}`)
       .catch(() => {});
-  }, [settings.font]);
+    if (settings.freqFont !== settings.font) {
+      void document.fonts
+        .load(`800 32px ${fontFamily(settings.freqFont)}`)
+        .catch(() => {});
+    }
+  }, [settings.font, settings.freqFont]);
+
+  // analyze the bassline in the background once per file — this feeds the
+  // live bass-frequency readout (same engine the Rebasser uses, so it's
+  // vocal-immune and octave-corrected)
+  useEffect(() => {
+    if (!channels) {
+      bassTrackRef.current = null;
+      setBassDetecting(false);
+      return;
+    }
+    let alive = true;
+    setBassDetecting(true);
+    getBassLiveTrack(channels, fs)
+      .then((track) => {
+        if (!alive) return;
+        bassTrackRef.current = track;
+        setBassDetecting(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        bassTrackRef.current = null;
+        setBassDetecting(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [channels, fs]);
 
   /* --------------------------- playback ---------------------------- */
 
@@ -495,10 +546,12 @@ export default function VisualizerTool() {
         settings: s,
         t: ts / 1000,
         progress: duration > 0 ? posRef.current / duration : 0,
+        timeSec: posRef.current,
         dt,
         bgImg: bgImgRef.current,
         centerImg: centerImgRef.current,
         state: vizStateRef.current,
+        bass: bassTrackRef.current,
       });
     };
     rafRef.current = requestAnimationFrame(loop);
@@ -576,6 +629,10 @@ export default function VisualizerTool() {
     const y = clamp01((e.clientY - rect.top) / rect.height);
     if (dragMode === "text") set("textPos", { x, y });
     else if (dragMode === "viz") set("vizPos", { x, y });
+    else if (dragMode === "freq") {
+      setActiveFreqLayout(undefined);
+      set("freqPos", { x, y });
+    }
   };
 
   /* --------------------------- export ------------------------------ */
@@ -606,6 +663,18 @@ export default function VisualizerTool() {
 
     try {
       const s = settingsRef.current;
+
+      // the bass readout needs the analysis — if it hasn't finished yet,
+      // wait for it (cached, so this is instant when the preview already
+      // triggered it) rather than exporting a readout stuck on dots
+      if (s.showFreq && channels && !bassTrackRef.current) {
+        try {
+          bassTrackRef.current = await getBassLiveTrack(channels, fs);
+        } catch {
+          /* readout will simply stay off — export can continue */
+        }
+      }
+
       const { w, h } = videoDims(s);
       const canvas = document.createElement("canvas");
       canvas.width = w;
@@ -686,9 +755,11 @@ export default function VisualizerTool() {
             settings: settingsRef.current,
             t: now / 1000,
             progress: totalSec > 0 ? Math.min(1, elapsed / totalSec) : 0,
+            timeSec: elapsed,
             dt,
             bgImg: bgImgRef.current,
             centerImg: centerImgRef.current,
+            bass: bassTrackRef.current,
             state,
           });
           if (now - lastUi > 250) {
@@ -1009,12 +1080,13 @@ export default function VisualizerTool() {
             </div>
             <div className="flex flex-col gap-2">
               <label className="text-sm font-medium">Drag on the preview</label>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 {(
                   [
                     { v: "off", label: "Off" },
                     { v: "text", label: "Move text" },
                     { v: "viz", label: "Move visualizer" },
+                    { v: "freq", label: "Move bass readout" },
                   ] as { v: DragMode; label: string }[]
                 ).map((o) => (
                   <Button
@@ -1040,6 +1112,107 @@ export default function VisualizerTool() {
               checked={settings.showProgress}
               onChange={(v) => set("showProgress", v)}
             />
+          </ControlsCard>
+
+          {/* ---------------- live bass readout ---------------- */}
+          <ControlsCard
+            title="Live bass frequency"
+            description="The exact note the bass is playing, live on the video — same detection engine as the Rebasser, immune to vocals."
+          >
+            <ToggleRow
+              label="Show live bass frequency"
+              description="Reads the track's real bassline, not a rough FFT guess"
+              checked={settings.showFreq}
+              onChange={(v) => set("showFreq", v)}
+            />
+            {bassDetecting ? (
+              <p className="text-xs text-muted-foreground animate-pulse">
+                Detecting your track's bassline… the readout starts once it's
+                ready.
+              </p>
+            ) : null}
+            <div className="flex flex-col gap-2">
+              <label className="text-sm font-medium">Label text</label>
+              <Input
+                value={settings.freqLabel}
+                onChange={(e) => set("freqLabel", e.target.value)}
+                placeholder="BASS"
+                maxLength={16}
+                aria-label="Bass readout label"
+                disabled={!settings.showFreq}
+              />
+              <p className="text-xs text-muted-foreground">
+                Small caption above the number — “BASS”, “SUB”, anything.
+              </p>
+            </div>
+            <ToggleRow
+              label="Show note name"
+              description="Note next to the Hz value, e.g. B0"
+              checked={settings.freqShowNote}
+              onChange={(v) => set("freqShowNote", v)}
+            />
+            <SelectRow<FreqStyle>
+              label="Readout style"
+              value={settings.freqStyle}
+              onChange={(v) => set("freqStyle", v)}
+              options={[
+                { value: "plain", label: "Plain text" },
+                { value: "glow", label: "Glowing — pulses with the bass" },
+                { value: "box", label: "Boxed — glass panel" },
+                { value: "bar", label: "Boxed + level bar" },
+              ]}
+            />
+            <SelectRow<TextFont>
+              label="Readout font"
+              value={settings.freqFont}
+              onChange={(v) => set("freqFont", v)}
+              options={FONT_OPTIONS.map((f) => ({ value: f.value, label: f.label }))}
+            />
+            <SelectRow<string>
+              label="Decimals"
+              value={String(settings.freqDecimals)}
+              onChange={(v) =>
+                set("freqDecimals", (Number(v) || 0) as 0 | 1 | 2)
+              }
+              options={[
+                { value: "0", label: "Whole Hz — 31 Hz" },
+                { value: "1", label: "One decimal — 31.2 Hz" },
+                { value: "2", label: "Two decimals — 31.24 Hz" },
+              ]}
+            />
+            <SliderRow
+              label="Readout size"
+              value={settings.freqScale}
+              min={0.4}
+              max={3}
+              step={0.05}
+              onChange={(v) => set("freqScale", v)}
+              format={(v) => `${v.toFixed(2)}×`}
+              disabled={!settings.showFreq}
+            />
+            <ColorRow
+              label="Readout color"
+              value={settings.freqColor}
+              onChange={(v) => set("freqColor", v)}
+              disabled={!settings.showFreq}
+            />
+            <div className="flex flex-col gap-2">
+              <label className="text-sm font-medium">Readout position</label>
+              <PresetChips
+                presets={FREQ_LAYOUTS.map((l) => ({
+                  label: l.label,
+                  apply: () => {
+                    setActiveFreqLayout(l.label);
+                    set("freqPos", l.pos);
+                  },
+                }))}
+                active={activeFreqLayout}
+              />
+              <p className="text-xs text-muted-foreground">
+                Or pick “Move bass readout" in the drag controls and drop it
+                anywhere on the preview.
+              </p>
+            </div>
           </ControlsCard>
 
           {/* ---------------- shape & motion ---------------- */}
@@ -1228,7 +1401,11 @@ export default function VisualizerTool() {
               dragMode === "off"
                 ? "Click the canvas to seek. Every setting applies instantly."
                 : `Drag mode: ${
-                    dragMode === "text" ? "text" : "visualizer"
+                    dragMode === "text"
+                      ? "text"
+                      : dragMode === "viz"
+                        ? "visualizer"
+                        : "bass readout"
                   } — drag anywhere on the canvas to place it.`
             }
           >
