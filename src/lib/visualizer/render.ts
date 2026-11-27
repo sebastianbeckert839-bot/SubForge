@@ -11,11 +11,10 @@
  * Everything is customizable on every style: photo backgrounds with blur /
  * darken / bass pulse, floating particles, custom fonts, draggable text and
  * visualizer placement, colors, glow, sensitivity and more — plus the live
- * bass-frequency readout (the exact note the bass is playing, anywhere on
- * the frame, fully styled).
+ * bass-frequency readout (a single big number, anywhere on the frame,
+ * fully styled).
  */
 
-import { noteNameFromHz } from "@/lib/audio/engine";
 import type { BassLiveTrack } from "./bass-live";
 
 export type VizPreset =
@@ -134,12 +133,8 @@ export interface VizSettings {
   freqFont: TextFont;
   /** readout look: plain text / glowing / boxed / boxed + level bar */
   freqStyle: FreqStyle;
-  /** show the note name next to the Hz value */
-  freqShowNote: boolean;
   /** decimals on the Hz value: 0, 1 or 2 */
   freqDecimals: 0 | 1 | 2;
-  /** small label above the number ("BASS", "SUB", custom) */
-  freqLabel: string;
 }
 
 export const DEFAULT_SETTINGS: VizSettings = {
@@ -157,7 +152,7 @@ export const DEFAULT_SETTINGS: VizSettings = {
   lineWidth: 5,
   fillWave: true,
   rotateSpeed: 0.4,
-  showTitle: true,
+  showTitle: false,
   titleText: "",
   showProgress: true,
   format: "16:9",
@@ -186,15 +181,13 @@ export const DEFAULT_SETTINGS: VizSettings = {
   centerSize: 0.3,
   centerRound: 0,
   haloSpread: 0.16,
-  showFreq: true,
-  freqPos: { x: 0.5, y: 0.14 },
+  showFreq: false,
+  freqPos: { x: 0.5, y: 0.12 },
   freqScale: 1,
   freqColor: "#f4f4f5",
   freqFont: "mono",
   freqStyle: "glow",
-  freqShowNote: true,
   freqDecimals: 1,
-  freqLabel: "BASS",
 };
 
 /* ------------------------------------------------------------------ */
@@ -1594,42 +1587,24 @@ function drawFreqReadout(inp: RenderInput, st: VizRenderState): void {
   const stale = t - st.freqLastT > 1.2;
   const active = hz > 0 && !stale;
 
-  /* ---- compose the strings ---- */
+  /* ---- compose the string: a single number, nothing else ---- */
   const numText = active
     ? hz.toFixed(s.freqDecimals)
     : bass
       ? "— — —"
       : "· · ·";
-  const note = active ? noteNameFromHz(hz) : null;
 
-  const label = s.freqLabel.trim();
   const base = Math.max(12, h * 0.042 * s.freqScale);
   const fam = fontFamily(s.freqFont);
   const numFont = `800 ${base}px ${fam}`;
-  const unitSize = Math.max(8, base * 0.5);
-  const noteSize = Math.max(8, base * 0.44);
-  const labelSize = Math.max(7, base * 0.3);
 
   /* ---- measure ---- */
   ctx.save();
   ctx.font = numFont;
   const numW = ctx.measureText(numText).width;
-  ctx.font = `700 ${unitSize}px ${fam}`;
-  const unitW = ctx.measureText("Hz").width;
-  let noteW = 0;
-  if (s.freqShowNote && note) {
-    ctx.font = `700 ${noteSize}px ${fam}`;
-    noteW = ctx.measureText(note.note).width + base * 0.32;
-  }
-  ctx.font = `700 ${labelSize}px ${fam}`;
-  const labelW = label ? ctx.measureText(label.toUpperCase()).width : 0;
 
-  const gapUnit = base * 0.16;
-  const lineH = base * 1.04;
-  const labelH = label ? labelSize * 1.9 : 0;
-  const blockW =
-    Math.max(numW + gapUnit + unitW + noteW, labelW) + base * 0.5;
-  const blockH = labelH + lineH + (s.freqStyle === "bar" ? base * 0.42 : 0);
+  const blockW = numW + base * 0.55;
+  const blockH = base * 1.32 + (s.freqStyle === "bar" ? base * 0.42 : 0);
   const cx = Math.max(blockW / 2, Math.min(w - blockW / 2, s.freqPos.x * w));
   const cy = Math.max(blockH / 2, Math.min(h - blockH / 2, s.freqPos.y * h));
   ctx.restore();
@@ -1640,12 +1615,13 @@ function drawFreqReadout(inp: RenderInput, st: VizRenderState): void {
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(pulse, pulse);
-  ctx.textBaseline = "alphabetic";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
 
   /* box / bar backdrop */
   if (s.freqStyle === "box" || s.freqStyle === "bar") {
-    const padX = base * 0.42;
-    const padY = base * 0.3;
+    const padX = base * 0.34;
+    const padY = base * 0.22;
     ctx.save();
     roundRectPath(
       ctx,
@@ -1672,55 +1648,16 @@ function drawFreqReadout(inp: RenderInput, st: VizRenderState): void {
     ctx.shadowBlur = Math.max(2, h * 0.006);
   }
   ctx.fillStyle = s.freqColor;
-
-  /* optional label line */
-  let y = blockH / 2 - lineH * 0.86;
-  if (label) {
-    ctx.font = `700 ${labelSize}px ${fam}`;
-    ctx.globalAlpha = 0.75;
-    try {
-      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
-        `${(labelSize * 0.28).toFixed(2)}px`;
-    } catch {
-      /* not supported — fine */
-    }
-    ctx.textAlign = "center";
-    ctx.fillText(label.toUpperCase(), 0, y);
-    try {
-      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
-        "0px";
-    } catch {
-      /* not supported — fine */
-    }
-    ctx.globalAlpha = 1;
-    y += labelH;
-  }
-
-  /* number + Hz + note on one baseline */
-  const totalW = numW + gapUnit + unitW + noteW;
-  let x = -totalW / 2;
-  ctx.textAlign = "left";
   ctx.font = numFont;
-  ctx.fillText(numText, x, y);
-  x += numW + gapUnit;
-  ctx.font = `700 ${unitSize}px ${fam}`;
-  ctx.globalAlpha = 0.8;
-  ctx.fillText("Hz", x, y);
-  ctx.globalAlpha = 1;
-  if (s.freqShowNote && note) {
-    x += unitW + base * 0.32;
-    ctx.font = `700 ${noteSize}px ${fam}`;
-    ctx.globalAlpha = 0.92;
-    ctx.fillText(note.note, x, y);
-    ctx.globalAlpha = 1;
-  }
+  /* with the level bar underneath, nudge the number up a touch */
+  ctx.fillText(numText, 0, s.freqStyle === "bar" ? -base * 0.18 : 0);
   ctx.shadowBlur = 0;
 
   /* level bar */
   if (s.freqStyle === "bar") {
     const barW = blockW * 0.92;
     const barH = Math.max(3, base * 0.09);
-    const barY = blockH / 2 - barH - base * 0.08;
+    const barY = blockH / 2 - barH - base * 0.1;
     ctx.fillStyle = rgba(s.freqColor, 0.18);
     roundRectPath(ctx, -barW / 2, barY, barW, barH, barH / 2);
     ctx.fill();

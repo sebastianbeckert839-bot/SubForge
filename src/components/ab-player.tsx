@@ -9,17 +9,16 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useTheme } from "next-themes";
-import { Play, Pause, Repeat, AudioLines, Waves } from "lucide-react";
+import { Play, Pause, Repeat, AudioLines } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Channels } from "@/lib/audio/dsp";
-import type { SubFrequencyTrack } from "@/lib/audio/rebass";
 import {
   channelsToAudioBuffer,
   computePeaks,
   formatTime,
-  noteNameFromHz,
   getAudioContext,
 } from "@/lib/audio/engine";
+import type { PlaybackRef } from "@/components/bass-reader";
 
 export interface Selection {
   start: number;
@@ -37,9 +36,9 @@ interface ABPlayerProps {
   selection?: Selection | null;
   onSelectionChange?: (sel: Selection | null) => void;
   hint?: string;
-  /** per-frame synthesized sub frequency — when present, a live readout
-   * shows the exact bass frequency the processed side is playing */
-  subTrack?: SubFrequencyTrack | null;
+  /** the player writes its live playback position into this ref every
+   * frame — the big BassReader at the top of the page reads it */
+  playbackRef?: PlaybackRef;
 }
 
 const bufferCache = new WeakMap<Channels, AudioBuffer>();
@@ -63,7 +62,7 @@ export function ABPlayer({
   selection = null,
   onSelectionChange,
   hint,
-  subTrack = null,
+  playbackRef,
 }: ABPlayerProps) {
   const { resolvedTheme } = useTheme();
   const dark = resolvedTheme !== "light";
@@ -75,14 +74,6 @@ export function ABPlayer({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const timeRef = useRef<HTMLSpanElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
-
-  // live sub-frequency readout (driven directly from the draw loop —
-  // refs, never state, so it can update every frame without re-rendering)
-  const freqValRef = useRef<HTMLSpanElement>(null);
-  const freqNoteRef = useRef<HTMLSpanElement>(null);
-  const freqBarRef = useRef<HTMLDivElement>(null);
-  const freqPanelRef = useRef<HTMLDivElement>(null);
-  const lastFreqTextRef = useRef(0);
 
   const srcRef = useRef<AudioBufferSourceNode | null>(null);
   const startedAtRef = useRef(0);
@@ -218,6 +209,11 @@ export function ABPlayer({
     // playhead — in selection mode, map the playing position onto the
     // original timeline (the processed side spans the selected region)
     const pos = getPos();
+    // feed the live playback bridge (the big reader at the top of the
+    // page reads it every frame)
+    if (playbackRef) {
+      playbackRef.current = { pos, side: modeRef.current };
+    }
     let tlPos = pos;
     if (
       selMode &&
@@ -239,63 +235,7 @@ export function ABPlayer({
     if (timeRef.current) {
       timeRef.current.textContent = `${formatTime(pos)} / ${formatTime(duration)}`;
     }
-
-    /* ---- live sub-frequency readout ----
-     * Maps the playback position onto the same per-frame track the synth
-     * consumed (window center + note-confirmation delay), so the number
-     * is exactly what is audible right now. The text throttles to ~15 Hz
-     * (a 60 fps number stream is unreadable), the level bar tracks every
-     * frame. */
-    if (subTrack && freqValRef.current) {
-      const st = subTrack;
-      const frames = st.hz.length;
-      const fpos =
-        (pos - st.centerOffsetSec - st.confirmSec) / Math.max(1e-4, st.hopSec);
-      const i0 = Math.max(0, Math.min(frames - 1, Math.floor(fpos)));
-      const i1 = Math.max(0, Math.min(frames - 1, i0 + 1));
-      const fr = Math.max(0, Math.min(1, fpos - i0));
-      const a0 = st.hz[i0];
-      const a1 = st.hz[i1];
-      const l0 = st.level[i0];
-      const l1 = st.level[i1];
-      const hz =
-        a0 > 0 && a1 > 0
-          ? a0 + (a1 - a0) * fr
-          : a0 > 0
-            ? a0
-            : a1;
-      const lv = Math.max(0, Math.min(1, l0 + (l1 - l0) * fr));
-      const audible = lv > 0.03;
-
-      const now = performance.now();
-      if (now - lastFreqTextRef.current > 66) {
-        lastFreqTextRef.current = now;
-        freqValRef.current.textContent = audible
-          ? `${hz.toFixed(1)} Hz`
-          : "—";
-        const note = freqNoteRef.current;
-        if (note) {
-          const nn = audible ? noteNameFromHz(hz) : null;
-          note.textContent = nn
-            ? Math.abs(nn.cents) <= 3
-              ? nn.note
-              : `${nn.note} ${nn.cents > 0 ? "+" : "−"}${Math.abs(nn.cents)}¢`
-            : "—";
-          note.style.opacity = audible ? "" : "0.4";
-        }
-        freqValRef.current.style.opacity = audible ? "" : "0.4";
-      }
-      if (freqBarRef.current) {
-        freqBarRef.current.style.width = `${Math.round(lv * 100)}%`;
-      }
-      if (freqPanelRef.current) {
-        // on the original side the sub isn't audible — keep the numbers
-        // (they're what the sub WOULD play here) but clearly dimmed
-        freqPanelRef.current.style.opacity =
-          modeRef.current === "b" ? "1" : "0.45";
-      }
-    }
-  }, [dark, duration, getPos, height, peaksA, peaksB, selection, selMode, subTrack, timelineDuration]);
+  }, [dark, duration, getPos, height, peaksA, peaksB, playbackRef, selection, selMode, timelineDuration]);
 
   /* ---------------- playback ---------------- */
   const stopSource = useCallback(() => {
@@ -598,48 +538,6 @@ export function ABPlayer({
           }}
         />
       </div>
-      {subTrack ? (
-        <div
-          ref={freqPanelRef}
-          className="flex items-center gap-3 border-t bg-muted/20 px-4 py-2.5 transition-opacity"
-        >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <Waves className="size-4" />
-          </span>
-          <div className="flex min-w-0 flex-col">
-            <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-              Live sub frequency
-            </span>
-            <span
-              ref={freqValRef}
-              className="font-mono text-xl font-bold leading-tight tabular-nums text-primary"
-            >
-              —
-            </span>
-          </div>
-          <span
-            ref={freqNoteRef}
-            className="ml-1 rounded-md bg-muted px-2 py-0.5 font-mono text-xs tabular-nums text-muted-foreground"
-          >
-            —
-          </span>
-          <div className="ml-auto flex w-24 shrink-0 flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-              Sub level
-            </span>
-            <div
-              className="h-1.5 overflow-hidden rounded-full bg-muted"
-              aria-hidden="true"
-            >
-              <div
-                ref={freqBarRef}
-                className="h-full rounded-full bg-primary"
-                style={{ width: "0%" }}
-              />
-            </div>
-          </div>
-        </div>
-      ) : null}
       {hint ? (
         <p className="border-t bg-muted/20 px-4 py-2 text-xs text-muted-foreground">
           {hint}

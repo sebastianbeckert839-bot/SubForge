@@ -15,6 +15,13 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/ui/tabs";
 import {
   ToolPage,
   ToolGrid,
@@ -525,8 +532,8 @@ export default function VisualizerTool() {
 
       const analyser = analyserRef.current;
       if (analyser && srcRef.current) {
-        analyser.getByteFrequencyData(freqRef.current);
-        analyser.getByteTimeDomainData(timeRef.current);
+        analyser.getByteFrequencyData(freqRef.current as Uint8Array<ArrayBuffer>);
+        analyser.getByteTimeDomainData(timeRef.current as Uint8Array<ArrayBuffer>);
         const actx = getAudioContext();
         posRef.current =
           offsetRef.current + (actx.currentTime - startAtRef.current);
@@ -831,11 +838,26 @@ export default function VisualizerTool() {
     <ToolPage toolId="visualizer" wide>
       <ToolGrid>
         <div className="flex flex-col gap-6">
-          {/* ---------------- styles ---------------- */}
-          <ControlsCard
-            title="Style presets"
-            description="Thirteen full looks, one click each — then tweak literally everything below."
-          >
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Customize</CardTitle>
+              <p className="text-sm text-muted-foreground">
+                Thirteen full looks, one click each — everything else lives
+                in these tabs.
+              </p>
+            </CardHeader>
+            <CardContent>
+              <Tabs defaultValue="style">
+                <TabsList className="h-auto w-full grid grid-cols-3 gap-1 sm:grid-cols-5">
+                  <TabsTrigger value="style">Style</TabsTrigger>
+                  <TabsTrigger value="background">Background</TabsTrigger>
+                  <TabsTrigger value="text">Text</TabsTrigger>
+                  <TabsTrigger value="bass">Bass</TabsTrigger>
+                  <TabsTrigger value="shape">Shape</TabsTrigger>
+                </TabsList>
+
+                {/* ---------------- style ---------------- */}
+                <TabsContent value="style" className="mt-5 flex flex-col gap-5">
             <PresetChips
               presets={STYLE_PRESETS.map((p) => ({
                 label: p.label,
@@ -889,13 +911,10 @@ export default function VisualizerTool() {
               onChange={(v) => set("glow", Math.round(v))}
               format={(v) => `${Math.round(v)}%`}
             />
-          </ControlsCard>
+                </TabsContent>
 
-          {/* ---------------- background & atmosphere ---------------- */}
-          <ControlsCard
-            title="Background & atmosphere"
-            description="Any photo behind the visuals — blurred, darkened, and pumping with the bass."
-          >
+                {/* ---------------- background & atmosphere ---------------- */}
+                <TabsContent value="background" className="mt-5 flex flex-col gap-5">
             <ColorRow label="Fallback color" value={settings.bg} onChange={(v) => set("bg", v)} />
             <div className="flex flex-col gap-2">
               <label className="text-sm font-medium">Background image</label>
@@ -984,13 +1003,10 @@ export default function VisualizerTool() {
               format={(v) => `${v.toFixed(1)}×`}
               disabled={settings.particles === 0}
             />
-          </ControlsCard>
+                </TabsContent>
 
-          {/* ---------------- text & layout ---------------- */}
-          <ControlsCard
-            title="Text & layout"
-            description="Artist and title, any font, anywhere on the frame — drag it or use the layout chips."
-          >
+                {/* ---------------- text & layout ---------------- */}
+                <TabsContent value="text" className="mt-5 flex flex-col gap-5">
             <ToggleRow
               label="Show title"
               checked={settings.showTitle}
@@ -1112,16 +1128,13 @@ export default function VisualizerTool() {
               checked={settings.showProgress}
               onChange={(v) => set("showProgress", v)}
             />
-          </ControlsCard>
+                </TabsContent>
 
-          {/* ---------------- live bass readout ---------------- */}
-          <ControlsCard
-            title="Live bass frequency"
-            description="The exact note the bass is playing, live on the video — same detection engine as the Rebasser, immune to vocals."
-          >
+                {/* ---------------- live bass readout ---------------- */}
+                <TabsContent value="bass" className="mt-5 flex flex-col gap-5">
             <ToggleRow
               label="Show live bass frequency"
-              description="Reads the track's real bassline, not a rough FFT guess"
+              description="Just the number — the exact Hz your bass is playing, live"
               checked={settings.showFreq}
               onChange={(v) => set("showFreq", v)}
             />
@@ -1131,26 +1144,6 @@ export default function VisualizerTool() {
                 ready.
               </p>
             ) : null}
-            <div className="flex flex-col gap-2">
-              <label className="text-sm font-medium">Label text</label>
-              <Input
-                value={settings.freqLabel}
-                onChange={(e) => set("freqLabel", e.target.value)}
-                placeholder="BASS"
-                maxLength={16}
-                aria-label="Bass readout label"
-                disabled={!settings.showFreq}
-              />
-              <p className="text-xs text-muted-foreground">
-                Small caption above the number — “BASS”, “SUB”, anything.
-              </p>
-            </div>
-            <ToggleRow
-              label="Show note name"
-              description="Note next to the Hz value, e.g. B0"
-              checked={settings.freqShowNote}
-              onChange={(v) => set("freqShowNote", v)}
-            />
             <SelectRow<FreqStyle>
               label="Readout style"
               value={settings.freqStyle}
@@ -1175,9 +1168,9 @@ export default function VisualizerTool() {
                 set("freqDecimals", (Number(v) || 0) as 0 | 1 | 2)
               }
               options={[
-                { value: "0", label: "Whole Hz — 31 Hz" },
-                { value: "1", label: "One decimal — 31.2 Hz" },
-                { value: "2", label: "Two decimals — 31.24 Hz" },
+                { value: "0", label: "Whole number — 31" },
+                { value: "1", label: "One decimal — 31.2" },
+                { value: "2", label: "Two decimals — 31.24" },
               ]}
             />
             <SliderRow
@@ -1213,10 +1206,10 @@ export default function VisualizerTool() {
                 anywhere on the preview.
               </p>
             </div>
-          </ControlsCard>
+                </TabsContent>
 
-          {/* ---------------- shape & motion ---------------- */}
-          <ControlsCard title="Shape & motion" description="Everything updates live in the preview.">
+                {/* ---------------- shape, motion & center art ---------------- */}
+                <TabsContent value="shape" className="mt-5 flex flex-col gap-5">
             {barLike ? (
               <>
                 <SliderRow
@@ -1354,18 +1347,17 @@ export default function VisualizerTool() {
               format={(v) => `${Math.round(v * 100)}%`}
               hint="Higher = calmer, more fluid motion"
             />
-          </ControlsCard>
 
-          {/* ---------------- center art ---------------- */}
-          <ControlsCard
-            title="Center art"
-            description={
-              hasCenterArt
-                ? "Your photo right in the middle — inside the ring, the halo or on the record."
-                : "Used by the circular styles (Ring, Halo, Vinyl, Ripples) and the “Album art (blurred)” background."
-            }
-          >
-            <ImageUploadRow
+            <div className="flex flex-col gap-5 border-t pt-5">
+              <div>
+                <p className="text-sm font-semibold">Center art</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {hasCenterArt
+                    ? "Your photo right in the middle — inside the ring, the halo or on the record."
+                    : "Used by the circular styles (Ring, Halo, Vinyl, Ripples) and the “Album art (blurred)” background."}
+                </p>
+              </div>
+              <ImageUploadRow
               label="Artwork image"
               hasImage={!!settings.centerImage}
               onPick={(url) => set("centerImage", url)}
@@ -1390,7 +1382,11 @@ export default function VisualizerTool() {
               onChange={(v) => set("centerRound", v)}
               format={(v) => (v < 0.05 ? "Square" : v > 0.95 ? "Circle" : `${Math.round(v * 100)}%`)}
             />
-          </ControlsCard>
+            </div>
+                </TabsContent>
+              </Tabs>
+            </CardContent>
+          </Card>
         </div>
 
         {/* ------------------ right column ------------------ */}

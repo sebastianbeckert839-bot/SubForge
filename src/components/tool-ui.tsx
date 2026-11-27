@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as Icons from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,7 +58,7 @@ export function ToolPage({
   if (!tool) return null;
 
   return (
-    <div className={cn("mx-auto w-full px-4 pb-16 pt-8 sm:px-6", wide ? "max-w-6xl" : "max-w-6xl")}>
+    <div className={cn("sf-rise mx-auto w-full px-4 pb-16 pt-8 sm:px-6", wide ? "max-w-6xl" : "max-w-6xl")}>
       {/* breadcrumb */}
       <nav aria-label="Breadcrumb" className="mb-6 flex items-center gap-1.5 text-sm text-muted-foreground">
         <a href="#/" className="transition-colors hover:text-foreground">
@@ -72,7 +72,7 @@ export function ToolPage({
 
       {/* header */}
       <header className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-start">
-        <div className="bg-brand flex size-14 shrink-0 items-center justify-center rounded-xl">
+        <div className="bg-brand flex size-14 shrink-0 items-center justify-center rounded-xl shadow-sm">
           <ToolIcon name={tool.icon} className="size-7 text-white" />
         </div>
         <div className="min-w-0 flex-1">
@@ -139,8 +139,62 @@ export function ToolPage({
 
 export function ToolGrid({ children }: { children: ReactNode }) {
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-[minmax(320px,400px)_1fr]">
+    <div className="grid items-start gap-6 lg:grid-cols-[minmax(320px,400px)_1fr] [&>*:last-child]:order-first lg:[&>*:last-child]:order-none">
       {children}
+    </div>
+  );
+}
+
+/**
+ * Collapsible "advanced" section — keeps the everyday controls calm and
+ * hides the rarely-touched knobs behind one click. Starts closed.
+ */
+export function AdvancedCard({
+  title = "Advanced settings",
+  description,
+  children,
+  defaultOpen = false,
+}: {
+  title?: string;
+  description?: string;
+  children: ReactNode;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="rounded-xl border bg-card">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2.5 px-5 py-3.5 text-left transition-colors hover:bg-muted/30"
+      >
+        <Icons.Settings2 className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold">{title}</span>
+          {description ? (
+            <span className="block truncate text-xs text-muted-foreground/70">
+              {description}
+            </span>
+          ) : null}
+        </span>
+        <Icons.ChevronDown
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground transition-transform duration-200",
+            open && "rotate-180"
+          )}
+        />
+      </button>
+      <div
+        className={cn(
+          "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+        )}
+      >
+        <div className="overflow-hidden">
+          <div className="flex flex-col gap-5 px-5 pb-5 pt-1">{children}</div>
+        </div>
+      </div>
     </div>
   );
 }

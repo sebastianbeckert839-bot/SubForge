@@ -226,11 +226,68 @@ canvas:focus-visible {
   animation: sf-pulse 2.4s ease-in-out infinite;
 }
 
+/* animated gradient text — a slow ember shimmer */
+@keyframes sf-gradient-slide {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+.sf-gradient-text {
+  background: linear-gradient(
+    90deg,
+    #ea580c,
+    #fbbf24,
+    #f59e0b,
+    #fbbf24,
+    #ea580c
+  );
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sf-gradient-slide 7s linear infinite;
+}
+
+/* gentle one-shot fade-up entrance (tool pages mount with this) */
+@keyframes sf-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.sf-rise {
+  animation: sf-rise 0.45s cubic-bezier(0.22, 0.8, 0.36, 1) both;
+}
+
+/* soft breathing glow behind hero CTAs */
+@keyframes sf-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+.sf-breathe {
+  animation: sf-breathe 3.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sf-eq-bar,
   .sf-draw-line,
   .sf-fade-in,
-  .sf-pulse-dot {
+  .sf-pulse-dot,
+  .sf-gradient-text,
+  .sf-rise,
+  .sf-breathe {
     animation: none;
   }
   .sf-eq-bar {
@@ -240,5 +297,11 @@ canvas:focus-visible {
   .sf-fade-in {
     stroke-dashoffset: 0;
     opacity: 1;
+  }
+  .sf-gradient-text {
+    color: #ea580c;
+    background: none;
+    -webkit-background-clip: initial;
+    background-clip: initial;
   }
 }

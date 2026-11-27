@@ -188,6 +188,36 @@ export const TOOLS: ToolMeta[] = [
     suffix: "tremolo",
   },
   {
+    id: "bitcrusher",
+    name: "Bitcrusher",
+    tagline: "Lo-fi grit, retro console style",
+    description:
+      "Reduce bit depth and sample rate for the classic lo-fi crunch — from subtle dust to fully destroyed gaming-console audio.",
+    category: "fx",
+    icon: "Binary",
+    suffix: "lofi",
+  },
+  {
+    id: "distortion",
+    name: "Distortion",
+    tagline: "Saturation to full destruction",
+    description:
+      "Drive your track through soft saturation, hard clipping or foldback shaping, with tone control, clean-mix blending and a look-ahead limiter.",
+    category: "fx",
+    icon: "Flame",
+    suffix: "drive",
+  },
+  {
+    id: "chorus",
+    name: "Chorus",
+    tagline: "Thick, swirling stereo width",
+    description:
+      "Classic modulated-delay chorus with rate, depth, stereo spread and mix. Mono tracks are automatically stereoized.",
+    category: "fx",
+    icon: "Guitar",
+    suffix: "chorus",
+  },
+  {
     id: "vocal-remover",
     name: "Vocal Remover",
     tagline: "Instant karaoke from any song",

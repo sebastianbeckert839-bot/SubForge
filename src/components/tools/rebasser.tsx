@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Slider } from "@/components/ui/slider";
 import {
   ToolPage,
   ToolGrid,
   ControlsCard,
+  AdvancedCard,
   SliderRow,
   SelectRow,
   PresetChips,
@@ -16,9 +17,17 @@ import {
   useLivePreview,
 } from "@/components/tool-ui";
 import { ABPlayer } from "@/components/ab-player";
+import {
+  BassReader,
+  bassLiveToReader,
+  subTrackToReader,
+  type BassReaderTrack,
+  type PlaybackState,
+} from "@/components/bass-reader";
 import { DownloadPanel } from "@/components/download-panel";
 import { useAudioStore } from "@/store/audio";
 import { useProcessor } from "@/hooks/use-processor";
+import { getBassLiveTrack } from "@/lib/visualizer/bass-live";
 import {
   processRebass,
   type RebassInfo,
@@ -56,6 +65,33 @@ export default function RebasserTool() {
   const [activePreset, setActivePreset] = useState<string | undefined>();
 
   const info = proc.result?.info;
+
+  // ---- big live bass reader at the top of the page ----
+  // the player writes its live position into this bridge every frame
+  const playbackRef = useRef<PlaybackState | null>(null);
+  // while no processed sub exists yet, the reader falls back to the
+  // detected bassline of the original (same vocal-immune engine)
+  const [bassLive, setBassLive] = useState<BassReaderTrack | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const p = channels
+      ? getBassLiveTrack(channels, fs)
+      : Promise.resolve(null);
+    p.then((t) => {
+      if (alive) setBassLive(t ? bassLiveToReader(t) : null);
+    }).catch(() => {
+      if (alive) setBassLive(null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [channels, fs]);
+  const subReaderTrack = useMemo<BassReaderTrack | null>(() => {
+    if (proc.result?.info?.subTrack) {
+      return subTrackToReader(proc.result.info.subTrack);
+    }
+    return bassLive;
+  }, [proc.result, bassLive]);
 
   // while auto is on, the cutoff is resolved inside the processor so it
   // clears the whole detected bassline; show what it resolved to
@@ -156,15 +192,26 @@ export default function RebasserTool() {
 
   return (
     <ToolPage toolId="rebasser">
+      {/* the big bass reader — always visible, never a scroll away */}
+      <div className="mb-6">
+        <BassReader
+          track={subReaderTrack}
+          playbackRef={playbackRef}
+          caption="Live bass frequency"
+          hint={
+            subReaderTrack && proc.result?.info?.subTrack
+              ? "The exact frequency your new sub is playing right now"
+              : "The bassline we hear in your track — processing adds the sub"
+          }
+          dimOnOriginal
+        />
+      </div>
       <div className="mb-6">
         <InfoBanner>
-          <strong>Still being forged.</strong> The Rebasser listens to your
-          track and re-synthesizes its low end from scratch — our most
-          advanced tool, and it keeps improving. On tricky material (dense
-          mixes, live recordings, detuned basses) a note can land oddly or
-          the sub can sit sparse. If something sounds off, nudge the target
-          band or the removal cutoff below. The rest of your track is
-          never modified.
+          <strong>Still being forged.</strong> On tricky material (dense
+          mixes, live recordings, detuned basses) a note can land oddly —
+          nudge the target band or the removal cutoff below if something
+          sounds off. The rest of your track is never modified.
         </InfoBanner>
       </div>
       <ToolGrid>
@@ -217,6 +264,27 @@ export default function RebasserTool() {
                   : "Custom cutoff"
               }
             />
+            <SliderRow
+              label="Sub level"
+              value={subLevel}
+              min={-12}
+              max={12}
+              step={0.5}
+              onChange={(v) => setSubLevel(Math.round(v * 2) / 2)}
+              format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`}
+              hint="Relative to the original bass loudness — raw pressure"
+            />
+            <LiveStatus
+              running={proc.isRunning}
+              progress={proc.progress}
+              stage={proc.stage}
+            />
+          </ControlsCard>
+
+          <AdvancedCard
+            title="Fine-tuning"
+            description="Removal slope and how tightly the sub follows the notes"
+          >
             <SelectRow
               label="Removal slope"
               value={slope}
@@ -228,16 +296,6 @@ export default function RebasserTool() {
               ]}
               onChange={(v) => setSlope(v as 12 | 24 | 36 | 48)}
             />
-            <SliderRow
-              label="Sub level"
-              value={subLevel}
-              min={-12}
-              max={12}
-              step={0.5}
-              onChange={(v) => setSubLevel(Math.round(v * 2) / 2)}
-              format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`}
-              hint="Relative to the original bass loudness — raw pressure"
-            />
             <SelectRow
               label="Bassline follow"
               value={follow}
@@ -248,12 +306,7 @@ export default function RebasserTool() {
               ]}
               onChange={(v) => setFollow(v)}
             />
-            <LiveStatus
-              running={proc.isRunning}
-              progress={proc.progress}
-              stage={proc.stage}
-            />
-          </ControlsCard>
+          </AdvancedCard>
         </div>
 
         <div className="flex flex-col gap-6">
@@ -261,7 +314,7 @@ export default function RebasserTool() {
             original={channels!}
             processed={proc.result?.channels ?? null}
             fs={fs}
-            subTrack={proc.result?.info?.subTrack ?? null}
+            playbackRef={playbackRef}
             hint="Live preview — keep it playing while you tweak, the track updates itself"
           />
           {proc.error ? (

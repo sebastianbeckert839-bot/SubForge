@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ToolPage,
   ToolGrid,
   ControlsCard,
+  AdvancedCard,
   SliderRow,
   SelectRow,
   PresetChips,
@@ -14,9 +15,16 @@ import {
   useLivePreview,
 } from "@/components/tool-ui";
 import { ABPlayer } from "@/components/ab-player";
+import {
+  BassReader,
+  bassLiveToReader,
+  type BassReaderTrack,
+  type PlaybackState,
+} from "@/components/bass-reader";
 import { DownloadPanel } from "@/components/download-panel";
 import { useAudioStore } from "@/store/audio";
 import { useProcessor } from "@/hooks/use-processor";
+import { getBassLiveTrack } from "@/lib/visualizer/bass-live";
 import {
   applyBiquadInPlace,
   copyChannels,
@@ -140,9 +148,37 @@ export default function BassBoosterTool() {
 
   const info = proc.result?.info;
 
+  // ---- big live bass reader at the top of the page ----
+  const playbackRef = useRef<PlaybackState | null>(null);
+  const [readerTrack, setReaderTrack] = useState<BassReaderTrack | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const p = channels
+      ? getBassLiveTrack(channels, fs)
+      : Promise.resolve(null);
+    p.then((t) => {
+      if (alive) setReaderTrack(t ? bassLiveToReader(t) : null);
+    }).catch(() => {
+      if (alive) setReaderTrack(null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [channels, fs]);
+
   return (
     <ToolPage toolId="bass-booster">
+      {/* the big bass reader — always visible, never a scroll away */}
+      <div className="mb-6">
+        <BassReader
+          track={readerTrack}
+          playbackRef={playbackRef}
+          caption="Live bass frequency"
+          hint="The bass frequency playing right now — boost it below"
+        />
+      </div>
       <ToolGrid>
+        <div className="flex flex-col gap-6">
         <ControlsCard
           title="Boost settings"
           description="A smooth low-shelf filter plus a transparent look-ahead limiter — clean even at +15 dB."
@@ -174,16 +210,6 @@ export default function BassBoosterTool() {
             format={(v) => `${Math.round(v)} Hz`}
             hint="Everything below this shelf midpoint gets boosted"
           />
-          <SelectRow
-            label="Anti-clip protection"
-            value={antiClip}
-            options={[
-              { value: "limiter", label: "Look-ahead limiter (recommended)" },
-              { value: "trim", label: "Auto-trim level" },
-            ]}
-            onChange={(v) => setAntiClip(v)}
-            hint="Guarantees a distortion-free export at any boost amount"
-          />
           <LiveStatus
             running={proc.isRunning}
             progress={proc.progress}
@@ -191,11 +217,28 @@ export default function BassBoosterTool() {
           />
         </ControlsCard>
 
+        <AdvancedCard
+          title="Advanced"
+          description="How the output level is kept clean"
+        >
+          <SelectRow
+            label="Anti-clip mode"
+            value={antiClip}
+            options={[
+              { value: "limiter", label: "Look-ahead limiter — keeps the boost loud" },
+              { value: "trim", label: "Auto-trim — lowers the level instead" },
+            ]}
+            onChange={(v) => setAntiClip(v)}
+          />
+        </AdvancedCard>
+        </div>
+
         <div className="flex flex-col gap-6">
           <ABPlayer
             original={channels!}
             processed={proc.result?.channels ?? null}
             fs={fs}
+            playbackRef={playbackRef}
             hint="Live preview — keep it playing while you tweak, the track updates itself"
           />
           {proc.error ? (

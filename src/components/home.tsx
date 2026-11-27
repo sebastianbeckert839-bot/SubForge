@@ -338,7 +338,7 @@ function FeaturedCard({
       className="group relative flex flex-col rounded-xl border bg-card p-6 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
     >
       <div className="flex items-center gap-3.5">
-        <span className="bg-brand flex size-11 shrink-0 items-center justify-center rounded-lg">
+        <span className="bg-brand flex size-11 shrink-0 items-center justify-center rounded-lg transition-transform duration-200 group-hover:scale-105">
           <ToolIcon name={tool.icon} className="size-5.5 text-white" />
         </span>
         <div>
@@ -379,7 +379,7 @@ function ToolCard({ tool, uses, index }: { tool: ToolMeta; uses?: number; index:
       className="group flex flex-col rounded-xl border bg-card p-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md"
     >
       <div className="flex items-start gap-3.5">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground transition-colors group-hover:border-primary/40 group-hover:text-primary">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground transition-all duration-200 group-hover:scale-105 group-hover:border-primary/40 group-hover:bg-primary/10 group-hover:text-primary">
           <ToolIcon name={tool.icon} className="size-4.5" />
         </span>
         <div className="min-w-0 flex-1">
@@ -472,7 +472,8 @@ export function Home() {
               animate="show"
               className="mt-4 text-3xl font-bold leading-[1.15] tracking-tight sm:text-4xl lg:text-[2.6rem]"
             >
-              The online rebasser for people who care about the low end.
+              The online rebasser for people who care about{" "}
+              <span className="sf-gradient-text">the low end</span>.
             </motion.h1>
             <motion.p
               variants={fadeUp}
@@ -493,14 +494,14 @@ export function Home() {
               custom={3}
               initial="hidden"
               animate="show"
-              className="mt-7 flex flex-wrap gap-3"
+              className="mt-7 flex flex-wrap gap-3 group"
             >
               <a
                 href={toolHref("rebasser")}
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-orange-600 px-5 font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-orange-700 hover:shadow-md active:scale-[0.98] dark:bg-orange-500 dark:hover:bg-orange-600"
+                className="inline-flex h-11 items-center gap-2 rounded-lg bg-orange-600 px-5 font-semibold text-white shadow-sm shadow-orange-600/25 transition-all duration-200 hover:-translate-y-0.5 hover:bg-orange-700 hover:shadow-lg hover:shadow-orange-600/30 active:scale-[0.98] dark:bg-orange-500 dark:hover:bg-orange-600 dark:shadow-orange-500/20 dark:hover:shadow-orange-500/30"
               >
                 Open the Rebasser
-                <ArrowRight className="size-4" />
+                <ArrowRight className="size-4 transition-transform duration-200 group-hover:translate-x-0.5" />
               </a>
               <a
                 href={toolHref("visualizer")}
