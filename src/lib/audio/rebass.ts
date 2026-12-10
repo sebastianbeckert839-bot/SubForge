@@ -4,12 +4,17 @@
  * Pipeline:
  *  1. Analyze the track's bassline (pitch track + envelope, see pitch.ts).
  *     The analysis is cached per file so live-preview re-runs are fast.
- *  2. Transcribe the bassline to semitone notes and shift the WHOLE line
- *     by one global octave so its median centers on the user's target
- *     band. A global shift preserves every interval exactly — the sub
- *     plays the same melody, note for note, just deeper. Every note is
- *     followed (floor-clamped so nothing sinks below the band) — one
- *     raw, loud sub, no modes, no characters, pure sine.
+ *  2. Transcribe the bassline to semitone notes and transpose the WHOLE
+ *     line by one global semitone count so its median centers on the
+ *     user's target band. A global transposition preserves every
+ *     interval exactly — the sub plays the same melody, note for note,
+ *     just deeper. When the melody is WIDER than the band (a 29–34 Hz
+ *     band spans only ~2.8 semitones), steady mode compresses the
+ *     contour into the band so every note still moves inside it — the
+ *     old octave-only fold mapped whole lines onto the band floor (the
+ *     "sub sits on one pitch all song" bug). Every note is followed
+ *     (floor-clamped so nothing sinks below the band) — one raw, loud
+ *     sub, pure sine.
  *     Frame data is applied at the CENTER of each analysis window (see
  *     BassAnalysis.centerOffsetSec) plus a note-confirmation delay
  *     (~1.5 hops): a straddling window can lock onto a new note's attack
@@ -101,8 +106,10 @@ export interface RebassInfo {
   subRangeHz: [number, number];
   /** share of samples where the sub is audible */
   subActivePct: number;
-  /** global octave shift applied to the bassline */
-  octaveShift: number;
+  /** semitone transposition of the dominant note (positive = down) */
+  semitoneShift: number;
+  /** true when the melody was contour-compressed into the band */
+  compressed: boolean;
   /** sub output peak in dBFS */
   subPeakDb: number;
   limiter: LimiterStats;
@@ -237,8 +244,10 @@ const noteToHz = (n: number) => 55 * Math.pow(2, n / 12);
 export interface BasslineMap {
   /** mapped sub frequency per frame (Hz); 0 where nothing is mapped yet */
   targets: Float32Array;
-  /** global octave shift applied to the whole line (−1 … 4) */
-  octaveShift: number;
+  /** semitone transposition of the dominant note (positive = down) */
+  semitoneShift: number;
+  /** true when the melody was contour-compressed to fit inside the band */
+  compressed: boolean;
   /** distinct source notes mapped */
   noteCount: number;
   /** span of mapped sub frequencies over confirmed notes (Hz); [0,0] if none */
@@ -246,19 +255,31 @@ export interface BasslineMap {
 }
 
 /**
- * Deterministic global mapping. The whole bassline is shifted by ONE
- * octave count (kStar) so its median centers on the band — intervals are
- * preserved exactly, so the sub plays the original melody instead of the
- * per-note "closest octave" zigzag (which turned a 2-semitone step into a
- * 10-semitone leap and sounded like a second, unrelated bass line).
+ * Deterministic global mapping. The whole bassline is transposed by ONE
+ * semitone count so its weighted-median note centers on the band —
+ * intervals are preserved exactly, so the sub plays the original melody
+ * instead of the per-note "closest octave" zigzag (which turned a
+ * 2-semitone step into a 10-semitone leap and sounded like a second,
+ * unrelated bass line).
  *
- * Line-level anti-collision guard: if the line's median note would land
- * in unison with an original note that survives the removal high-pass,
- * the WHOLE line shifts one more octave down — one consistent move, no
- * per-note leaps. Two sines at the same pitch but different phase drift
- * in and out of phase — the "two bass frequencies modulating each other"
- * wobble. (Octave-related originals collapsing onto the same sub pitch
- * is normal rebass behaviour and does not beat.)
+ * When the melody is WIDER than the band (a 29–34 Hz window spans just
+ * ~2.8 semitones — most basslines don't fit), steady mode COMPRESSES the
+ * contour into the band around the median note. The previous octave-grid
+ * shift + octave fold quantized whole lines onto the band floor: a
+ * 41–55 Hz bassline against a 29–34 Hz band rounds to 0 octaves, folds
+ * 41→20.5 Hz and 55→27.5 Hz, and every note clamps to exactly 29 Hz —
+ * the "sub sits on one pitch the entire song" bug. Compression keeps
+ * every note MOVING inside the band, contour-faithful. Raw mode never
+ * compresses and only floor-clamps: upper notes play above the band,
+ * exactly as played.
+ *
+ * Anti-collision: after mapping, if the dominant sub note lands in
+ * (near-)unison with an original note that survives the removal
+ * high-pass, the whole map is nudged by whole semitones (bounded ±3)
+ * until clear — one consistent move, no per-note leaps. Two sines at
+ * the same pitch but different phase drift in and out of phase — the
+ * "two bass frequencies modulating" wobble. Octave-related originals
+ * collapsing onto the same sub pitch is normal rebass behaviour.
  *
  * Never below the band: every mapped frequency is held at or above
  * rangeLow, so a 29–34 Hz setting never turns into a 20 Hz rumble
@@ -276,15 +297,6 @@ export function mapBasslineNotes(
   stability: RebassStability = "steady"
 ): BasslineMap {
   const frames = analysis.frames;
-  const fc = Math.sqrt(low * high);
-
-  // global octave shift: line median → band center. One up-shift is
-  // allowed for lines that already sit below the band.
-  const med = analysis.medianF0 > 0 ? analysis.medianF0 : 55;
-  let kStar = Math.round(Math.log2(med / fc));
-  if (kStar < -1) kStar = -1;
-  if (kStar > 4) kStar = 4;
-
   // sentinel for "no confident bass this frame" — must NOT collide with a
   // real note index: notes below A1 (55 Hz) have negative indices too
   const NO_NOTE = -1000;
@@ -347,14 +359,11 @@ export function mapBasslineNotes(
     i = j;
   }
 
-  // which original notes actually occur, and which of them the removal
-  // high-pass leaves audible. Slope-aware threshold: an N dB/oct
-  // high-pass leaves a note at f roughly N·log2(cutoff/f) dB down, so a
-  // note stays audible (≥ −18 dB, before the sidechain duck takes
-  // another 6–12 dB) down to cutoff·2^(−18/N). The old fixed factor
-  // (0.945 ≈ one semitone below the corner) ignored the slope: at
-  // 48 dB/oct notes 2–4 semitones below the corner still passed at
-  // −10…−25 dB, and at 12 dB/oct almost the whole bassline survived.
+  // which original notes actually occur (pre-absorption superset), and
+  // which of them the removal high-pass leaves audible. Slope-aware
+  // threshold: an N dB/oct high-pass leaves a note at f roughly
+  // N·log2(cutoff/f) dB down, so a note stays audible (≥ −18 dB, before
+  // the sidechain duck takes another 6–12 dB) down to cutoff·2^(−18/N).
   // A sub note at (near-)unison with such a residual beats slowly
   // against it — the "two bass frequencies modulating" wobble.
   const AUDIBLE_RESIDUAL_DB = 18;
@@ -363,23 +372,12 @@ export function mapBasslineNotes(
   const surviveThresh =
     cutoffHz *
     Math.pow(2, -AUDIBLE_RESIDUAL_DB / Math.max(12, removeSlopeDb));
-  const surviving = new Set<number>();
+  // surviving originals as semitone indices — checked against the
+  // mapped dominant note AFTER the mapping is built (see below)
+  const surviving: number[] = [];
   for (const n of usedNotes) {
-    if (noteToHz(n) >= surviveThresh) surviving.add(n);
+    if (noteToHz(n) >= surviveThresh) surviving.push(n);
   }
-
-  // Line-level anti-collision guard: if the line's MEDIAN note still
-  // lands in unison with a surviving original at this octave shift (a
-  // manual cutoff that doesn't clear the line, or a bassline that
-  // already sits inside the band), drop the whole line one more octave.
-  // One consistent shift for every note — the previous per-note guard
-  // moved individual colliding notes up octaves while their neighbours
-  // stayed put, and the sub audibly "bounced" up and down through those
-  // sections.
-  const medNote = snapToNote(med);
-  let kLine = kStar;
-  while (kLine < 5 && surviving.has(medNote - 12 * kLine)) kLine++;
-  kStar = kLine;
 
   /* Steady-mode swing suppression. Basslines that roam their upper
    * register (and detectors that flicker octaves on tricky material)
@@ -425,39 +423,115 @@ export function mapBasslineNotes(
   }
 
   const targets = new Float32Array(frames);
+
+  /* Line stats from the FINAL runs (post-absorption): every note is
+   * weighted by the number of frames it actually holds, so the mapping
+   * centers on what is really played. */
+  const noteWeight = new Map<number, number>();
+  for (const r of runs) {
+    if (r.len < 2) continue;
+    noteWeight.set(r.note, (noteWeight.get(r.note) ?? 0) + r.len);
+  }
+  const noteCount = noteWeight.size;
+
   let minHz = Infinity;
   let maxHz = 0;
+  let semitoneShift = 0;
+  let wasCompressed = false;
 
-  /* Melodic mapping: run-by-run targets, every note held at or above
-   * the band floor. Notes that would map to 16–25 Hz (inaudible on
-   * almost any speaker, and the reason a "29–34 Hz" rebass sounded
-   * like 20 Hz or less) sit AT the floor instead of sinking under it.
-   * (The old "extreme" mode locked onto the dominant note of a ±1 s
-   * median window — on busy basslines that median never flipped, so
-   * the sub sat on ONE pitch for the whole song while the band's other
-   * notes never got played, and when it did flip it landed up to a
-   * second late. Following every note fixes both.)
-   *
-   * Steady mode additionally folds upper excursions back DOWN into the
-   * band (octave division, then floor clamp): a 29–34 Hz setting keeps
-   * playing 29–34 Hz no matter how high the bassline climbs, instead
-   * of leaping up to 60–80 Hz and swinging back — the fold is applied
-   * per NOTE, constant across the run, so there is no per-frame
-   * zigzag, and octave-related notes collapse onto the same sub pitch
-   * (the classic locked-in rebass pocket). */
-  {
-    let lastNote: number | null = null;
-    for (const r of runs) {
-      const runNote = r.len >= 2 ? r.note : lastNote;
-      if (runNote !== null) {
-        let hz = Math.max(low, noteToHz(runNote - 12 * kStar));
-        if (stability === "steady") {
-          while (hz > high) hz *= 0.5;
-          hz = Math.max(low, hz);
+  if (noteCount > 0) {
+    const entries = [...noteWeight.entries()].sort((a, b) => a[0] - b[0]);
+    const totalW = entries.reduce((a, e) => a + e[1], 0);
+    // weighted percentile over the sorted (note, weight) list
+    const pct = (p: number): number => {
+      let acc = 0;
+      for (const e of entries) {
+        acc += e[1];
+        if (acc >= totalW * p) return e[0];
+      }
+      return entries[entries.length - 1][0];
+    };
+    const medNote = pct(0.5);
+
+    // band coordinates in semitones (anchor A1 = 55 Hz)
+    const loSemi = 12 * Math.log2(low / 55);
+    const hiSemi = 12 * Math.log2(high / 55);
+    const centerSemi = (loSemi + hiSemi) / 2;
+    const bandSemi = hiSemi - loSemi;
+
+    /* Core mapping — the "stuck at 29 Hz" fix. Transposition is
+     * SEMITONE-exact (an octave grid misses a 29–34 Hz band for ~3 of 4
+     * songs), and melodies wider than the band are contour-COMPRESSED
+     * into it instead of octave-folded: the fold mapped a 41–55 Hz line
+     * to 20–28 Hz and every note clamped to the 29 Hz floor — the sub
+     * sat on one pitch the whole song. Compression keeps every note
+     * moving INSIDE the band. The span is measured between weighted
+     * p5/p95 so one rare high fill can't flatten the main line. */
+    const robustSpan = Math.max(1, pct(0.95) - pct(0.05));
+    const compress = stability === "steady" && robustSpan > bandSemi;
+    const k = compress ? bandSemi / robustSpan : 1;
+
+    // dominant (most-played) note — drives the collision check + the
+    // reported shift
+    let domNote = entries[0][0];
+    let domW = -1;
+    for (const e of entries) {
+      if (e[1] > domW) {
+        domW = e[1];
+        domNote = e[0];
+      }
+    }
+
+    // integer-semitone transposition centering the median on the band
+    let shift = Math.round(centerSemi - medNote);
+    if (shift > 48) shift = 48;
+    if (shift < -48) shift = -48;
+
+    // source note index → mapped sub position in semitones:
+    //  - transposition: note + shift (on the 12-TET grid)
+    //  - compression: contour squeezed around the median note
+    const mappedBase = (note: number) =>
+      compress ? centerSemi + (note - medNote) * k : note + shift;
+
+    // anti-collision: nudge the whole map by whole semitones until the
+    // dominant sub note is clear of surviving originals (bounded ±3)
+    const collides = (m: number) =>
+      surviving.some((sv) => Math.abs(sv - m) < 0.45);
+    let ds = 0;
+    if (surviving.length > 0) {
+      for (const cand of [0, 1, -1, 2, -2, 3, -3]) {
+        if (!collides(mappedBase(domNote) + cand)) {
+          ds = cand;
+          break;
         }
+      }
+    }
+    const mapped = (note: number) => {
+      let m = mappedBase(note) + ds;
+      // floor: never below the band (small speakers can't reproduce it)
+      if (m < loSemi) m = loSemi;
+      // ceiling: steady keeps the line inside the band; raw lets upper
+      // notes play above it ("follows every upper note")
+      if (stability === "steady" && m > hiSemi) m = hiSemi;
+      return m;
+    };
+
+    // reported shift: dominant note's transposition (positive = down)
+    semitoneShift = Math.round(domNote - mapped(domNote));
+    wasCompressed = compress;
+
+    const noteHz = new Map<number, number>();
+    for (const e of entries) noteHz.set(e[0], noteToHz(mapped(e[0])));
+
+    // per-run targets: single-frame runs inherit the previous run's note
+    let lastHz = 0;
+    for (const r of runs) {
+      const own = r.len >= 2 ? noteHz.get(r.note) : undefined;
+      const hz = own !== undefined ? own : lastHz;
+      if (hz > 0) {
         for (let f = r.start; f < r.end; f++) targets[f] = hz;
-        if (r.len >= 2) {
-          lastNote = r.note;
+        if (own !== undefined) {
+          lastHz = own;
           if (hz < minHz) minHz = hz;
           if (hz > maxHz) maxHz = hz;
         }
@@ -482,8 +556,9 @@ export function mapBasslineNotes(
 
   return {
     targets,
-    octaveShift: kStar,
-    noteCount: usedNotes.size,
+    semitoneShift,
+    compressed: wasCompressed,
+    noteCount,
     subRange,
   };
 }
@@ -528,7 +603,7 @@ export async function processRebass(
 
   /* ---------------- 3. transcribe to notes ---------------- */
   if (onProgress) await onProgress(0.52, "Mapping bassline");
-  const { targets, octaveShift, noteCount, subRange } = mapBasslineNotes(
+  const { targets, semitoneShift, compressed, noteCount, subRange } = mapBasslineNotes(
     analysis,
     low,
     high,
@@ -825,7 +900,8 @@ export async function processRebass(
     cutoffHz,
     subRangeHz: subRange,
     subActivePct: N > 0 ? (subActive / N) * 100 : 0,
-    octaveShift,
+    semitoneShift,
+    compressed,
     subPeakDb,
     limiter,
     lowConfidence: cache.lowConfidence,

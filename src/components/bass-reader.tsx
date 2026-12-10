@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Waves } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SubFrequencyTrack } from "@/lib/audio/rebass";
 import type { BassLiveTrack } from "@/lib/visualizer/bass-live";
@@ -73,29 +72,25 @@ export function bassLiveToReader(a: BassLiveTrack): BassReaderTrack {
 
 /**
  * A big, always-visible bass frequency number for the top of a tool page.
- * Shows a single number — the exact frequency playing right now — and
- * nothing else. Updates from a rAF loop reading the player's playback
- * bridge, mutating the DOM directly so nothing re-renders at 60 fps.
+ * Just the number — no title, no subtitle, nothing else (the old caption
+ * + hint + number stack read as cluttered, overlapping text). Updates from
+ * a rAF loop reading the player's playback bridge, mutating the DOM
+ * directly so nothing re-renders at 60 fps.
  */
 export function BassReader({
   track,
   playbackRef,
-  caption = "Live bass frequency",
-  hint,
   /** dim while the ORIGINAL side is audible (the sub isn't in it) */
   dimOnOriginal = false,
   className,
 }: {
   track: BassReaderTrack | null;
   playbackRef: PlaybackRef;
-  caption?: string;
-  hint?: string;
   dimOnOriginal?: boolean;
   className?: string;
 }) {
   const numRef = useRef<HTMLSpanElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
-  const dotRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     let raf = 0;
@@ -142,9 +137,6 @@ export function BassReader({
             ? "0.38"
             : "1"
           : "0.35";
-        if (dotRef.current) {
-          dotRef.current.style.opacity = audible && !dimmed ? "1" : "0.25";
-        }
       }
       if (barRef.current) {
         barRef.current.style.transform = `scaleX(${audible && !dimmed ? lv : 0})`;
@@ -161,28 +153,9 @@ export function BassReader({
         className
       )}
       role="status"
-      aria-label={`${caption} — live bass frequency in hertz`}
+      aria-label="Live bass frequency in hertz"
     >
-      <div className="flex items-center gap-3 px-5 pb-1 pt-4">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <Waves className="size-4" />
-        </span>
-        <div className="min-w-0">
-          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-            {caption}
-          </p>
-          {hint ? (
-            <p className="truncate text-xs text-muted-foreground/70">{hint}</p>
-          ) : null}
-        </div>
-        <span
-          ref={dotRef}
-          className="sf-pulse-dot ml-auto size-2 shrink-0 rounded-full bg-primary"
-          style={{ opacity: 0.25 }}
-          aria-hidden
-        />
-      </div>
-      <div className="flex items-baseline justify-center px-5 pb-2 pt-0">
+      <div className="flex items-baseline justify-center px-5 py-7">
         <span
           ref={numRef}
           className="font-mono text-6xl font-bold leading-none tabular-nums tracking-tight text-primary transition-opacity sm:text-7xl"

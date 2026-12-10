@@ -197,17 +197,12 @@ export default function RebasserTool() {
 
   return (
     <ToolPage toolId="rebasser">
-      {/* the big bass reader — always visible, never a scroll away */}
+      {/* the big bass reader — just the number, always visible, never a
+       * scroll away */}
       <div className="mb-6">
         <BassReader
           track={subReaderTrack}
           playbackRef={playbackRef}
-          caption="Live bass frequency"
-          hint={
-            subReaderTrack && proc.result?.info?.subTrack
-              ? "The exact frequency your new sub is playing right now"
-              : "The bassline we hear in your track — processing adds the sub"
-          }
           dimOnOriginal
         />
       </div>
@@ -383,13 +378,15 @@ export default function RebasserTool() {
                 }
               />
               <StatRow
-                label="Octave shift"
+                label="Sub mapping"
                 value={
-                  info.octaveShift === 0
-                    ? "none (line already in band)"
-                    : info.octaveShift < 0
-                      ? `+${-info.octaveShift} octave${-info.octaveShift > 1 ? "s" : ""} up`
-                      : `−${info.octaveShift} octave${info.octaveShift > 1 ? "s" : ""}`
+                  info.compressed
+                    ? "Contour-compressed into band"
+                    : info.semitoneShift === 0
+                      ? "none (line already in band)"
+                      : info.semitoneShift > 0
+                        ? `−${info.semitoneShift} semitone${info.semitoneShift > 1 ? "s" : ""}`
+                        : `+${-info.semitoneShift} semitone${-info.semitoneShift > 1 ? "s" : ""}`
                 }
                 accent
               />

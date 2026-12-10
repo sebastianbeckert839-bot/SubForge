@@ -168,14 +168,10 @@ export default function BassBoosterTool() {
 
   return (
     <ToolPage toolId="bass-booster">
-      {/* the big bass reader — always visible, never a scroll away */}
+      {/* the big bass reader — just the number, always visible, never a
+       * scroll away */}
       <div className="mb-6">
-        <BassReader
-          track={readerTrack}
-          playbackRef={playbackRef}
-          caption="Live bass frequency"
-          hint="The bass frequency playing right now — boost it below"
-        />
+        <BassReader track={readerTrack} playbackRef={playbackRef} />
       </div>
       <ToolGrid>
         <div className="flex flex-col gap-6">
